@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func staging() Connection {
@@ -212,5 +213,36 @@ func TestConnectionsPath(t *testing.T) {
 	got, err := ConnectionsPath()
 	if want := filepath.Join(dir, ".pgview", "connections.json"); err != nil || got != want {
 		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestParseQueryTimeout(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"30s": 30 * time.Second, "5m": 5 * time.Minute, "90": 90 * time.Second, "0": 0, "0s": 0,
+	} {
+		if got, err := ParseQueryTimeout(in); err != nil || got != want {
+			t.Errorf("ParseQueryTimeout(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "soon", "-5s", "-1", "10 parsecs"} {
+		if got, err := ParseQueryTimeout(in); err == nil {
+			t.Errorf("ParseQueryTimeout(%q) = %v, want an error", in, got)
+		}
+	}
+}
+
+func TestConnectionQueryTimeout(t *testing.T) {
+	path := tempFile(t)
+	c := staging()
+	c.QueryTimeout = "soon"
+	if err := AddConnection(path, c); err == nil {
+		t.Error("invalid query timeout accepted")
+	}
+	c.QueryTimeout = " 10s "
+	if err := AddConnection(path, c); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustLoad(t, path)[0].QueryTimeout; got != "10s" {
+		t.Errorf("QueryTimeout = %q, want 10s", got)
 	}
 }

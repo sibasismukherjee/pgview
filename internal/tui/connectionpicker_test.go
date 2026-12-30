@@ -192,3 +192,24 @@ func TestPicker_EscCancelsConnecting(t *testing.T) {
 	ui.waitFor("Connection attempt cancelled")
 	ui.waitFor("not connected")
 }
+
+func TestPicker_QueryTimeout(t *testing.T) {
+	ui, path := startPicker(t, config.Connection{Name: "prod", Host: "h", User: "u"})
+	ui.waitFor("default")
+	ui.typeText("e")
+	ui.waitFor("Edit connection")
+	for range 6 {
+		ui.key(tcell.KeyTab)
+	}
+	ui.typeText("10x")
+	ui.key(tcell.KeyCtrlS)
+	ui.waitFor("is not a duration")
+	ui.key(tcell.KeyBackspace2)
+	ui.typeText("s")
+	ui.key(tcell.KeyCtrlS)
+	ui.waitGone("Edit connection")
+	ui.waitFor("10s")
+	if got := loadSaved(t, path)[0].QueryTimeout; got != "10s" {
+		t.Errorf("QueryTimeout = %q, want 10s", got)
+	}
+}

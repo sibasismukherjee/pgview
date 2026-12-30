@@ -21,6 +21,7 @@ func addConnection(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.DBName, "dbname", config.DefaultDBName, "Database name")
 	fs.StringVar(&c.User, "user", "", "Database user (required)")
 	fs.StringVar(&c.SSLMode, "sslmode", config.DefaultSSLMode, "SSL mode ("+strings.Join(config.SSLModes, "|")+")")
+	fs.StringVar(&c.QueryTimeout, "query-timeout", "", "Limit per query, e.g. 30s or 5m (0 = no limit; default: query_timeout in config.yml, or 60s)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: pgview add-connection --name NAME --host HOST --user USER [options]")
 		_, _ = fmt.Fprintln(stderr, "Saves a connection profile. Passwords are never saved; pgview asks when connecting.")

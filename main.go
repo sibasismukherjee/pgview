@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/sibasismukherjee/pgview/internal/config"
 	"github.com/sibasismukherjee/pgview/internal/db"
 	"github.com/sibasismukherjee/pgview/internal/tui"
 )
@@ -29,6 +30,7 @@ func main() {
 	dmlConfirm := flag.Int("dml-confirm", -999, "DML confirmation row threshold (0=disable, -1=always; overrides config.yml)")
 	auditFlag := flag.Bool("audit", false, "Start session with audit logging pre-enabled")
 	auditDir := flag.String("audit-dir", "", "Directory for audit and restore log files (overrides config.yml and PGVIEW_AUDIT_DIR)")
+	queryTimeout := flag.String("query-timeout", "", "Limit per query, e.g. 30s or 5m (0=no limit; default 60s; overrides config.yml and saved connections)")
 	flag.Parse()
 
 	// Resolve config: config.yml < PGVIEW_AUDIT_DIR env < -audit-dir flag.
@@ -41,6 +43,15 @@ func main() {
 	}
 	if *dmlConfirm != -999 {
 		cfg.DMLConfirmThreshold = *dmlConfirm
+	}
+
+	if *queryTimeout != "" {
+		limit, err := config.ParseQueryTimeout(*queryTimeout)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(2)
+		}
+		cfg.QueryTimeout, cfg.QueryTimeoutFixed = limit, true
 	}
 
 	// Audit mode: -audit flag or PGVIEW_AUDIT=1 env var.

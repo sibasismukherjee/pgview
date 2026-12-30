@@ -99,6 +99,14 @@ make build          # produces ./pgview binary
 make test           # go test -race -count=1 ./...
 ```
 
+Integration tests need PostgreSQL, and pgBouncer in transaction mode for the
+query timeout tests (skipped when `PGBOUNCER_ADDR` is not set):
+
+```bash
+PGHOST=localhost PGPORT=5432 PGBOUNCER_ADDR=localhost:6432 \
+  go test -tags integration ./internal/db/... ./internal/tui/...
+```
+
 ### Run the linter
 
 ```bash
@@ -193,6 +201,7 @@ pgview/
 │   │   └── connections.go   Saved connection profiles
 │   ├── db/
 │   │   ├── client.go        PostgreSQL connection, Query, Exec, TableInfo
+│   │   ├── timeout.go       Query timeout
 │   │   └── client_test.go
 │   └── tui/
 │       ├── app.go           App struct, layout, cmdBar, header/footer helpers

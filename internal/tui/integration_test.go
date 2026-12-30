@@ -163,3 +163,116 @@ func TestConnectionSwitch(t *testing.T) {
 		t.Errorf("restore file of the first session lacks the INSERT: %v\n%s", err, restore)
 	}
 }
+
+// TestQueryTimeoutInApp covers the timeout of a saved connection, the export
+// retry, and a write in audit mode whose row capture times out.
+func TestQueryTimeoutInApp(t *testing.T) {
+	host := cmp.Or(os.Getenv("PGHOST"), "localhost")
+	port := cmp.Or(os.Getenv("PGPORT"), "5432")
+	user := cmp.Or(os.Getenv("PGUSER"), "postgres")
+	password := cmp.Or(os.Getenv("PGPASSWORD"), "postgres")
+	dbname := cmp.Or(os.Getenv("PGDATABASE"), "pgview_test")
+
+	setup, err := db.Connect(net.JoinHostPort(host, port), user, password, dbname, "disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = setup.Exec("DROP SCHEMA IF EXISTS pgview_timeouttest CASCADE")
+		setup.Close()
+	})
+	for _, sql := range []string{
+		"DROP SCHEMA IF EXISTS pgview_timeouttest CASCADE",
+		"CREATE SCHEMA pgview_timeouttest",
+		"CREATE TABLE pgview_timeouttest.items (id int PRIMARY KEY, label text)",
+		"INSERT INTO pgview_timeouttest.items VALUES (1, 'before')",
+		"CREATE SEQUENCE pgview_timeouttest.attempts",
+	} {
+		if _, err := setup.Exec(sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	scalar := func(sql string) string {
+		t.Helper()
+		r, err := setup.Query(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Rows[0][0]
+	}
+
+	home := t.TempDir()
+	setTestHome(t, home)
+	portNumber, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.AddConnection(filepath.Join(home, ".pgview", "connections.json"), config.Connection{
+		Name: "strict", Host: host, Port: portNumber, DBName: dbname, User: user, SSLMode: "disable", QueryTimeout: "1s",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newApp(nil, "test", Config{QueryTimeout: time.Minute}, true)
+	ui := startUI(t, app)
+	ui.waitFor("strict")
+	ui.key(tcell.KeyEnter)
+	ui.waitFor("password for")
+	ui.typeText(password)
+	ui.key(tcell.KeyEnter)
+	ui.waitFor("items")
+
+	// nextval is not rolled back, so only the first attempt is slow.
+	out := filepath.Join(home, "out.csv")
+	export := func(sql string) {
+		app.tv.QueueUpdateDraw(func() {
+			app.exportSQL = sql
+			app.doExport("csv", out)
+		})
+	}
+	export("SELECT CASE WHEN nextval('pgview_timeouttest.attempts') = 1 THEN pg_sleep(30)::text ELSE 'second try' END AS v")
+	ui.waitFor("Exported 1 rows")
+	if data, err := os.ReadFile(out); err != nil || !strings.Contains(string(data), "second try") {
+		t.Errorf("export = %q, %v", data, err)
+	}
+
+	// Gives up after the second attempt, without writing a file.
+	out = filepath.Join(home, "never.csv")
+	export("SELECT nextval('pgview_timeouttest.attempts'), pg_sleep(30)")
+	ui.waitFor("retrying once")
+	ui.waitFor("query timeout (1s)")
+	if got := scalar("SELECT last_value FROM pgview_timeouttest.attempts"); got != "4" {
+		t.Errorf("attempts = %s, want 4 (two per export)", got)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Error("a failed export must not leave a file")
+	}
+
+	app.tv.QueueUpdateDraw(func() {
+		app.curTable = "pgview_timeouttest.items"
+		app.doRunSQL("UPDATE pgview_timeouttest.items SET label = 'after' WHERE pg_sleep(30) IS NOT NULL", "UPDATE")
+	})
+	ui.waitFor("UPDATE not run")
+	if got := scalar("SELECT label FROM pgview_timeouttest.items"); got != "before" {
+		t.Errorf("label = %q, the timed-out UPDATE was applied", got)
+	}
+	// The aborted transaction must be closed, and the next write must work.
+	app.tv.QueueUpdateDraw(func() {
+		app.doRunSQL("UPDATE pgview_timeouttest.items SET label = 'after' WHERE id = 1", "UPDATE")
+	})
+	if got := scalar("SELECT label FROM pgview_timeouttest.items"); got != "after" {
+		t.Errorf("label = %q, want after", got)
+	}
+
+	app.tv.Stop()
+	ui.waitStopped()
+	app.finishAudit()
+	defer app.client.Close()
+	restore, err := os.ReadFile(app.auditSummaries[0].restorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(restore), "pg_sleep") || !strings.Contains(string(restore), "before") {
+		t.Errorf("restore file must only cover the applied UPDATE:\n%s", restore)
+	}
+}

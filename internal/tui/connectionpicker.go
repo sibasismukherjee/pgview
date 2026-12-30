@@ -119,7 +119,7 @@ func (p *connectionPicker) reload(name string) {
 			SetSelectable(false))
 		return
 	}
-	for col, label := range []string{"Name", "Host", "Port", "Database", "User", "SSL mode"} {
+	for col, label := range []string{"Name", "Host", "Port", "Database", "User", "SSL mode", "Timeout"} {
 		p.table.SetCell(0, col, tview.NewTableCell(fmt.Sprintf(" [::b]%s[::-]", label)).
 			SetTextColor(colColHeaderFg).
 			SetBackgroundColor(tcell.ColorDefault).
@@ -131,7 +131,11 @@ func (p *connectionPicker) reload(name string) {
 		if c.Name == name {
 			selected = i + 1
 		}
-		for col, text := range []string{c.Name, c.Host, strconv.Itoa(c.Port), c.DBName, c.User, c.SSLMode} {
+		timeout := c.QueryTimeout
+		if timeout == "" {
+			timeout = "default"
+		}
+		for col, text := range []string{c.Name, c.Host, strconv.Itoa(c.Port), c.DBName, c.User, c.SSLMode, timeout} {
 			p.table.SetCell(i+1, col, dataCell(" "+tview.Escape(text)))
 		}
 	}
@@ -217,12 +221,14 @@ func (p *connectionPicker) askPassword(c config.Connection) {
 func (p *connectionPicker) connect(c config.Connection, password string) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	p.cancel = cancel
+	timeout := p.app.cfg.queryTimeoutFor(c)
 	p.info(fmt.Sprintf("Connecting to %s… (Esc to cancel)", c.Name))
 
 	go func() {
 		client, err := db.ConnectContext(ctx, c.URL(), c.User, password, c.DBName, c.SSLMode)
 		var dbName, dbUser string
 		if err == nil {
+			client.SetQueryTimeout(timeout)
 			dbName, dbUser = client.CurrentDB(), client.CurrentUser()
 		}
 		p.app.tv.QueueUpdateDraw(func() {
@@ -278,6 +284,7 @@ func (p *connectionPicker) showForm(title string, c config.Connection, save func
 	dbname := field("Database", c.DBName)
 	user := field("User", c.User)
 	sslmode := field("SSL mode", c.SSLMode).SetPlaceholder(strings.Join(config.SSLModes, " | "))
+	timeout := field("Query timeout", c.QueryTimeout).SetPlaceholder("default — or a limit like 30s, 5m, 0 = none")
 
 	closeForm := func() {
 		app.pages.RemovePage(pageConnectionForm)
@@ -286,7 +293,7 @@ func (p *connectionPicker) showForm(title string, c config.Connection, save func
 	submit := func() {
 		edited := config.Connection{
 			Name: name.GetText(), Host: host.GetText(), DBName: dbname.GetText(),
-			User: user.GetText(), SSLMode: sslmode.GetText(),
+			User: user.GetText(), SSLMode: sslmode.GetText(), QueryTimeout: timeout.GetText(),
 		}
 		var err error
 		if text := strings.TrimSpace(port.GetText()); text != "" {
@@ -314,7 +321,7 @@ func (p *connectionPicker) showForm(title string, c config.Connection, save func
 		SetButtonActivatedStyle(tcell.StyleDefault.Reverse(true)).
 		SetCancelFunc(closeForm)
 	form.SetBackgroundColor(tcell.ColorDefault)
-	for _, item := range []*tview.InputField{name, host, port, dbname, user, sslmode} {
+	for _, item := range []*tview.InputField{name, host, port, dbname, user, sslmode, timeout} {
 		item.SetPlaceholderStyle(tcell.StyleDefault.Foreground(colMuted))
 		form.AddFormItem(item)
 	}

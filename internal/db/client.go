@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +22,9 @@ type Client struct {
 	// inUse is read-locked while a statement runs, so the connection is never
 	// closed underneath a background goroutine that is still using it.
 	inUse sync.RWMutex
+
+	timeout     time.Duration // limit per statement; 0 = none
+	cancelGrace time.Duration // see defaultCancelGrace
 }
 
 // QueryResult holds column names and string-formatted rows.
@@ -55,7 +59,7 @@ func ConnectContext(ctx context.Context, proxyURL, username, password, dbname, s
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{conn: conn, DSN: dsn}
+	c := &Client{conn: conn, DSN: dsn, cancelGrace: defaultCancelGrace}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	return c, nil
 }
@@ -205,9 +209,21 @@ func (c *Client) ListSchemas() (*QueryResult, error) {
 func (c *Client) Query(sql string) (*QueryResult, error) {
 	c.inUse.RLock()
 	defer c.inUse.RUnlock()
-	rows, err := c.conn.Query(c.ctx, sql)
+	var result *QueryResult
+	err := c.withTimeout(func(ctx context.Context) (err error) {
+		result, err = c.query(ctx, sql)
+		return err
+	})
 	if err != nil {
 		return nil, formatPgError(err)
+	}
+	return result, nil
+}
+
+func (c *Client) query(ctx context.Context, sql string) (*QueryResult, error) {
+	rows, err := c.conn.Query(ctx, sql)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -229,7 +245,7 @@ func (c *Client) Query(sql string) (*QueryResult, error) {
 		result.Rows = append(result.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, formatPgError(err)
+		return nil, err
 	}
 	result.Tag = rows.CommandTag().String()
 	return result, nil
@@ -239,7 +255,11 @@ func (c *Client) Query(sql string) (*QueryResult, error) {
 func (c *Client) Exec(sql string) (string, error) {
 	c.inUse.RLock()
 	defer c.inUse.RUnlock()
-	tag, err := c.conn.Exec(c.ctx, sql)
+	var tag pgconn.CommandTag
+	err := c.withTimeout(func(ctx context.Context) (err error) {
+		tag, err = c.conn.Exec(ctx, sql)
+		return err
+	})
 	if err != nil {
 		return "", formatPgError(err)
 	}

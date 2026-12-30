@@ -456,13 +456,14 @@ func (app *App) doRunSQL(query, kind string) {
 	var capturedRows []map[string]string
 	var capturedCols []string
 	var captureSkipped bool
+	var captureErr error
 	inTxn := false
 	if app.auditMode && app.restoreLogger != nil && (kind == "UPDATE" || kind == "DELETE") {
 		if _, txErr := app.client.Query("BEGIN"); txErr == nil {
 			inTxn = true
 		}
-		capturedRows, capturedCols = app.preCaptureRows(query, kind)
-		if capturedRows == nil {
+		capturedRows, capturedCols, captureErr = app.preCaptureRows(query, kind)
+		if capturedRows == nil && captureErr == nil {
 			captureSkipped = true
 		}
 	}
@@ -484,7 +485,14 @@ func (app *App) doRunSQL(query, kind string) {
 
 	// ── Execute ───────────────────────────────────────────────────────────
 	start := time.Now()
-	result, err := app.client.Query(execQuery)
+	var result *db.QueryResult
+	var err error
+	if captureErr != nil {
+		// The failed SELECT has aborted the transaction, so the write cannot run.
+		err = fmt.Errorf("%s not run, reading the original rows for the restore file failed: %w", kind, captureErr)
+	} else {
+		result, err = app.client.Query(execQuery)
+	}
 	dur := time.Since(start)
 
 	// Commit or roll back the pre-capture transaction.
@@ -587,18 +595,18 @@ func (app *App) logAbortedDML(kind, query string) {
 
 // preCaptureRows runs a SELECT to fetch the rows that will be affected by an
 // UPDATE or DELETE, so the restore logger can generate inverse statements.
-// Returns (nil, nil) if the query cannot be parsed or the row count exceeds 1000.
-func (app *App) preCaptureRows(query, kind string) (rows []map[string]string, cols []string) {
+// Returns nil rows if the query cannot be parsed or the row count exceeds 1000.
+func (app *App) preCaptureRows(query, kind string) (rows []map[string]string, cols []string, err error) {
 	selectSQL, ok := buildPreCaptureSelect(kind, query)
 	if !ok || app.client == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	result, err := app.client.Query(selectSQL)
-	if err != nil || result == nil {
-		return nil, nil
+	if err != nil {
+		return nil, nil, err
 	}
 	if len(result.Rows) > 1000 {
-		return nil, nil // too many — caller logs as skipped
+		return nil, nil, nil // too many — caller logs as skipped
 	}
 	cols = result.Columns
 	rows = make([]map[string]string, len(result.Rows))
@@ -611,7 +619,7 @@ func (app *App) preCaptureRows(query, kind string) (rows []map[string]string, co
 		}
 		rows[i] = m
 	}
-	return rows, cols
+	return rows, cols, nil
 }
 
 // buildPreCaptureSelect converts an UPDATE or DELETE into an equivalent SELECT

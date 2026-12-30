@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -22,6 +23,23 @@ const (
 	DefaultDBName  = "postgres"
 	DefaultSSLMode = "prefer"
 )
+
+// DefaultQueryTimeout limits each statement unless configured otherwise.
+const DefaultQueryTimeout = 60 * time.Second
+
+// ParseQueryTimeout parses a duration such as "30s" or "5m". A plain number is
+// taken as seconds, and 0 means no limit.
+func ParseQueryTimeout(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		d, err = time.ParseDuration(s + "s")
+	}
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("query timeout %q is not a duration like 30s or 5m (0 = no limit)", s)
+	}
+	return d, nil
+}
 
 // SSLModes lists the accepted sslmode values, weakest first.
 var SSLModes = []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
@@ -35,6 +53,8 @@ type Connection struct {
 	DBName  string `json:"dbname"`
 	User    string `json:"user"`
 	SSLMode string `json:"sslmode"`
+	// QueryTimeout is in ParseQueryTimeout format. Empty means the default.
+	QueryTimeout string `json:"query_timeout,omitempty"`
 }
 
 // connectionsFile is the on-disk layout of connections.json.
@@ -69,6 +89,7 @@ func (c Connection) normalize() (Connection, error) {
 	c.DBName = strings.TrimSpace(c.DBName)
 	c.User = strings.TrimSpace(c.User)
 	c.SSLMode = strings.TrimSpace(c.SSLMode)
+	c.QueryTimeout = strings.TrimSpace(c.QueryTimeout)
 
 	// Accept a bracketed IPv6 literal; URL adds the brackets back.
 	if strings.HasPrefix(c.Host, "[") && strings.HasSuffix(c.Host, "]") {
@@ -102,6 +123,11 @@ func (c Connection) normalize() (Connection, error) {
 		return c, errors.New("user is required")
 	case !slices.Contains(SSLModes, c.SSLMode):
 		return c, fmt.Errorf("sslmode %q is not one of %s", c.SSLMode, strings.Join(SSLModes, ", "))
+	}
+	if c.QueryTimeout != "" {
+		if _, err := ParseQueryTimeout(c.QueryTimeout); err != nil {
+			return c, err
+		}
 	}
 	return c, nil
 }

@@ -145,7 +145,7 @@ $ pgview add-connection --name staging --host db.example.com --user alice --dbna
 Saved connection "staging" to /home/alice/.pgview/connections.json
 ```
 
-Optional flags: `--port` (default 5432), `--dbname` (default postgres), and `--sslmode` (default prefer).
+Optional flags: `--port` (default 5432), `--dbname` (default postgres), `--sslmode` (default prefer), and `--query-timeout` (see [Query timeout](#query-timeout)).
 
 Connections are stored in `~/.pgview/connections.json`:
 
@@ -166,6 +166,20 @@ Connections are stored in `~/.pgview/connections.json`:
 
 `name`, `host`, and `user` are required. **Passwords are never saved**: pgview asks each time you connect.
 
+### Query timeout
+
+Every query, read or write, is stopped after **60 seconds**, so an accidental full scan on a big table does not keep running. A stopped write is rolled back. An export that times out is retried once.
+
+Change the limit in one of these places. The first one that is set wins:
+
+1. `-query-timeout 5m` on the command line, for all connections in that session
+2. The connection's **Query timeout** field in the picker, `--query-timeout` of `add-connection`, or `"query_timeout": "10s"` in `connections.json`
+3. `query_timeout: 30s` in `~/.pgview/config.yml`
+
+Use `0` for no limit. A plain number means seconds.
+
+This also works behind pgBouncer in transaction mode, where `SET statement_timeout` does not stick between statements: pgview asks the server to cancel the query instead of relying on session state. If the server does not respond to that within 5 seconds, pgview closes the connection. Reconnect with `Ctrl+N`, and check whether a write was applied.
+
 ---
 
 ## Key features
@@ -173,6 +187,7 @@ Connections are stored in `~/.pgview/connections.json`:
 | | |
 |---|---|
 | **Connection manager** | Save named connections, pick one at startup, and switch with `Ctrl+N` or `:connect` — passwords are never stored |
+| **Query timeout** | Stops any query after 60 seconds by default, also behind pgBouncer in transaction mode — configurable per connection |
 | **Filter DSL** | `col=val`, `col=%sub%`, `col>val`, free text — array and JSONB columns match element-wise |
 | **SQL editor** | Full-screen editor with schema-aware `Tab` completion and a template panel pre-filled with real column names |
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |

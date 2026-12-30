@@ -19,6 +19,7 @@ internal/
   config/
     connections.go             # Saved connections: load, add, update, delete in ~/.pgview/connections.json
   db/
+    timeout.go                 # Query timeout: server-side cancel, TimeoutError
     client.go                  # PostgreSQL client (pgx/v5): Connect, Query, Exec, ListTables, DescribeTable, TableInfo
   tui/
     app.go                     # App struct, layout, global key bindings, connPanel, header/footer helpers
@@ -52,6 +53,7 @@ go.mod / go.sum                # Go module definitions
 - **Mouse scroll via `Application.SetMouseCapture`**: tview's built-in `Table` mouse handler only adjusts `rowOffset` on scroll, which `Draw()` clamps away when all rows fit on screen. The global capture intercepts scroll events, moves the *selection* instead (viewport follows selection), and adjusts `columnOffset` for horizontal scroll. Returning `nil` from the capture consumes the event and triggers a redraw.
 - **Passwords are never persisted**: `config.Connection` has no password field; the picker asks on every connect.
 - **`useClient()` is the only place that changes `app.client`**: it resets per-connection state and rolls over the audit session. New per-connection fields on `App` must be reset there. Goroutines must capture `app.client` before they start.
+- **Query timeout via cancel request** (`internal/db/timeout.go`): `Client.withTimeout()` wraps every statement. Do not replace it with `SET statement_timeout`: it does not stick, and leaks to other clients, behind PgBouncer in transaction mode. New ways to run SQL on `Client` must go through `withTimeout()`.
 - **SQL templates always built at editor-open time**: `buildSQLTemplates()` is called once when `openSQL()` runs, using columns fetched via `fetchColumns(curTable)` and the first PK from `TableInfo()`. The result is stored in the closure-scoped `tplItems` slice that the templates panel's `SetInputCapture` references.
 
 ---

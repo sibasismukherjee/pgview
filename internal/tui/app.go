@@ -81,6 +81,7 @@ type App struct {
 	version             string
 	dmlConfirmThreshold int // 0 = disabled, -1 = always confirm, default 50
 
+	cfg            Config
 	auditOnConnect bool           // start auditing with the first connection (-audit)
 	auditSummaries []auditSummary // finished audit sessions, printed on exit
 	exports        int            // running background exports; they hold app.client
@@ -121,12 +122,14 @@ func newApp(client *db.Client, version string, cfg Config, auditEnabled bool) *A
 		dmlConfirmThreshold: cfg.DMLConfirmThreshold,
 		auditDir:            cfg.AuditDir,
 		auditOnConnect:      auditEnabled,
+		cfg:                 cfg,
 	}
 	app.buildLayout()
 	if client == nil {
 		app.setConnPanel()
 		app.showConnections()
 	} else {
+		client.SetQueryTimeout(cfg.QueryTimeout)
 		app.useClient(client, client.CurrentDB(), client.CurrentUser())
 	}
 	app.tv.SetRoot(app.layout, true).EnableMouse(true)

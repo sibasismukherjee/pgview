@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/sibasismukherjee/pgview/internal/audit"
+	"github.com/sibasismukherjee/pgview/internal/db"
 	"github.com/sibasismukherjee/pgview/internal/export"
 )
 
@@ -106,22 +108,35 @@ func (app *App) doExport(format, rawPath string) {
 	}
 
 	go func() {
-		expStart := time.Now()
-		result, err := app.client.Query(exportSQL)
-		expDur := time.Since(expStart)
-		rows := -1
-		if err == nil && result != nil {
-			rows = len(result.Rows)
+		run := func() (*db.QueryResult, error) {
+			start := time.Now()
+			result, err := app.client.Query(exportSQL)
+			rows := -1
+			if err == nil {
+				rows = len(result.Rows)
+			}
+			app.logAudit(audit.Record{
+				Type:     audit.StmtExport,
+				Schema:   schema,
+				Table:    table,
+				SQL:      exportSQL,
+				Duration: time.Since(start),
+				Rows:     rows,
+				Err:      err,
+			})
+			return result, err
 		}
-		app.logAudit(audit.Record{
-			Type:     audit.StmtExport,
-			Schema:   schema,
-			Table:    table,
-			SQL:      exportSQL,
-			Duration: expDur,
-			Rows:     rows,
-			Err:      err,
-		})
+
+		result, err := run()
+		// Retry once: the first attempt often leaves the data in the server's
+		// cache. Not for DML, which an export after a SQL editor write re-runs.
+		var timeout *db.TimeoutError
+		if errors.As(err, &timeout) && !timeout.ConnClosed && dmlStmtType(exportSQL) == "" {
+			app.tv.QueueUpdateDraw(func() {
+				app.setFooter(fmt.Sprintf("[#dcdcaa]Export timed out after %s — retrying once…[-]", db.FormatTimeout(timeout.Limit)))
+			})
+			result, err = run()
+		}
 
 		if err != nil {
 			finish(fmt.Sprintf("[#f44747]query error: %v[-]", err))

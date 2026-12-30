@@ -15,8 +15,16 @@ All notable changes to pgview are documented here.
 - Connections are stored in `~/.pgview/connections.json`. Passwords are never saved; pgview asks on each connect
 - With audit logging on, switching connection finishes the audit session and starts a new one, so a restore file only ever covers one database
 
+**Query timeout** (closes [#36](https://github.com/sibasismukherjee/pgview/issues/36))
+- Every query, read or write, is stopped after 60 seconds by default. The query is cancelled on the server and the connection stays usable
+- Works behind pgBouncer in transaction mode, where `SET statement_timeout` does not stick between statements
+- Configurable with `-query-timeout`, per saved connection, or with `query_timeout` in `config.yml`; `0` disables it
+- An export that times out is retried once
+
 ### Changed
 
+- Queries that take longer than 60 seconds used to run to the end and are now stopped. Set `query_timeout` to allow more time
+- With audit logging on, an `UPDATE` or `DELETE` is reported as not run when reading the original rows for the restore file fails. Before, the error only said that the transaction was aborted
 - `pgview` without connection flags opens the picker instead of prompting for host, username, database, and password. The prompts remain when only some connection flags are given or when input is piped
 
 ### Fixed
