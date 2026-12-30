@@ -6,6 +6,23 @@ All notable changes to pgview are documented here.
 
 ## [Unreleased]
 
+### Added
+
+**Connection manager** (closes [#9](https://github.com/sibasismukherjee/pgview/issues/9))
+- Connection picker at startup when no connection flags are given: `Enter` connects, `a` / `e` / `d` add, edit, and delete, `Esc` quits
+- `Ctrl+N` or `:connect` opens the picker during a session. The current connection stays open until the new one succeeds
+- `pgview add-connection --name … --host … --user …` saves a connection from a script
+- Connections are stored in `~/.pgview/connections.json`. Passwords are never saved; pgview asks on each connect
+- With audit logging on, switching connection finishes the audit session and starts a new one, so a restore file only ever covers one database
+
+### Changed
+
+- `pgview` without connection flags opens the picker instead of prompting for host, username, database, and password. The prompts remain when only some connection flags are given or when input is piped
+
+### Fixed
+
+- pgview builds and its tests pass on Windows, for development only. Released platforms are unchanged
+
 ---
 
 ## [v0.6.0] — 2026-03-31

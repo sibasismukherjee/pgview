@@ -97,6 +97,14 @@ func (app *App) doExport(format, rawPath string) {
 	curTable := app.curTable
 	schema, table := splitTable(curTable)
 
+	app.exports++ // blocks switching connections until finished
+	finish := func(msg string) {
+		app.tv.QueueUpdateDraw(func() {
+			app.exports--
+			app.setFooter(msg)
+		})
+	}
+
 	go func() {
 		expStart := time.Now()
 		result, err := app.client.Query(exportSQL)
@@ -116,17 +124,13 @@ func (app *App) doExport(format, rawPath string) {
 		})
 
 		if err != nil {
-			app.tv.QueueUpdateDraw(func() {
-				app.setFooter(fmt.Sprintf("[#f44747]query error: %v[-]", err))
-			})
+			finish(fmt.Sprintf("[#f44747]query error: %v[-]", err))
 			return
 		}
 
 		f, err := os.Create(rawPath)
 		if err != nil {
-			app.tv.QueueUpdateDraw(func() {
-				app.setFooter(fmt.Sprintf("[#f44747]cannot write file: %v[-]", err))
-			})
+			finish(fmt.Sprintf("[#f44747]cannot write file: %v[-]", err))
 			return
 		}
 
@@ -142,18 +146,11 @@ func (app *App) doExport(format, rawPath string) {
 		}
 
 		if err != nil {
-			app.tv.QueueUpdateDraw(func() {
-				app.setFooter(fmt.Sprintf("[#f44747]write error: %v[-]", err))
-			})
+			finish(fmt.Sprintf("[#f44747]write error: %v[-]", err))
 			return
 		}
 
 		exported := len(result.Rows)
-		app.tv.QueueUpdateDraw(func() {
-			app.setFooter(fmt.Sprintf(
-				"[#4ec9b0]Exported %d rows to %s[-]",
-				exported, rawPath,
-			))
-		})
+		finish(fmt.Sprintf("[#4ec9b0]Exported %d rows to %s[-]", exported, rawPath))
 	}()
 }

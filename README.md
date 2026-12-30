@@ -117,13 +117,54 @@ make install   # installs to $(go env GOPATH)/bin
 ## Connect
 
 ```bash
-pgview                                                      # interactive prompts
+pgview                                                      # pick a saved connection
 pgview -url myhost:5432 -username alice -dbname orders      # explicit flags
 pgview -url "postgres://alice:secret@localhost/orders"       # full DSN
 pgview -url localhost -sslmode disable -audit               # local dev + audit on
 ```
 
-Running `pgview` with no flags opens an interactive prompt sequence asking for host, username, database name, and password (input hidden). Press `Enter` to accept any shown default.
+If you give some connection flags but leave out others, pgview prompts for what is missing (password input is hidden).
+
+### Saved connections
+
+Running `pgview` with no connection flags opens the connection picker. Press `a` to add your first connection.
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` | Move selection |
+| `Enter` | Connect (asks for the password) |
+| `a` / `e` / `d` | Add / edit / delete a connection |
+| `Esc` | Quit at startup; go back during a session. Cancels a connection attempt in progress |
+
+To switch database without restarting, press `Ctrl+N` or type `:connect` in the table list, data view, or schema browser. The current connection stays open until the new one succeeds. If audit logging is on, each connection gets its own audit log and restore file.
+
+Connections can also be added from a script:
+
+```console
+$ pgview add-connection --name staging --host db.example.com --user alice --dbname orders
+Saved connection "staging" to /home/alice/.pgview/connections.json
+```
+
+Optional flags: `--port` (default 5432), `--dbname` (default postgres), and `--sslmode` (default prefer).
+
+Connections are stored in `~/.pgview/connections.json`:
+
+```json
+{
+  "connections": [
+    {
+      "name": "staging",
+      "host": "db.example.com",
+      "port": 5432,
+      "dbname": "orders",
+      "user": "alice",
+      "sslmode": "prefer"
+    }
+  ]
+}
+```
+
+`name`, `host`, and `user` are required. **Passwords are never saved**: pgview asks each time you connect.
 
 ---
 
@@ -131,6 +172,7 @@ Running `pgview` with no flags opens an interactive prompt sequence asking for h
 
 | | |
 |---|---|
+| **Connection manager** | Save named connections, pick one at startup, and switch with `Ctrl+N` or `:connect` — passwords are never stored |
 | **Filter DSL** | `col=val`, `col=%sub%`, `col>val`, free text — array and JSONB columns match element-wise |
 | **SQL editor** | Full-screen editor with schema-aware `Tab` completion and a template panel pre-filled with real column names |
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |

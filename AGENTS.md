@@ -14,7 +14,10 @@ Context and guidance for AI agents and developers working in this repository.
 
 ```
 main.go                        # Entry point: flag parsing, credential prompts, DB connect, start UI
+addconnection.go               # "pgview add-connection" subcommand
 internal/
+  config/
+    connections.go             # Saved connections: load, add, update, delete in ~/.pgview/connections.json
   db/
     client.go                  # PostgreSQL client (pgx/v5): Connect, Query, Exec, ListTables, DescribeTable, TableInfo
   tui/
@@ -22,6 +25,7 @@ internal/
                                #   activeTable() — returns current front-page table widget for mouse dispatch
                                #   setupMouseCapture() — global scroll handler (vertical selection + horizontal column offset)
     theme.go                   # Colour palette (VSCode Dark+), OID constants, hotkey tooltip strings
+    connectionpicker.go        # Connection picker, add/edit form, background connect
     tableview.go               # Table list view: list, filter, stats
     dataview.go                # Data view: paginated rows, filter prompt, cell viewer
     filter.go                  # Filter DSL parser: col=val / col>val / freetext → SQL WHERE fragment
@@ -46,6 +50,8 @@ go.mod / go.sum                # Go module definitions
 - **`tview.Pages`** for view switching: each view (table list, data, describe, SQL editor) is a named page. `switchPage()` sets the active page and returns focus.
 - **`pgIdent()`** for all identifier quoting: double-quote escaping prevents SQL injection via table/column names.
 - **Mouse scroll via `Application.SetMouseCapture`**: tview's built-in `Table` mouse handler only adjusts `rowOffset` on scroll, which `Draw()` clamps away when all rows fit on screen. The global capture intercepts scroll events, moves the *selection* instead (viewport follows selection), and adjusts `columnOffset` for horizontal scroll. Returning `nil` from the capture consumes the event and triggers a redraw.
+- **Passwords are never persisted**: `config.Connection` has no password field; the picker asks on every connect.
+- **`useClient()` is the only place that changes `app.client`**: it resets per-connection state and rolls over the audit session. New per-connection fields on `App` must be reset there. Goroutines must capture `app.client` before they start.
 - **SQL templates always built at editor-open time**: `buildSQLTemplates()` is called once when `openSQL()` runs, using columns fetched via `fetchColumns(curTable)` and the first PK from `TableInfo()`. The result is stored in the closure-scoped `tplItems` slice that the templates panel's `SetInputCapture` references.
 
 ---

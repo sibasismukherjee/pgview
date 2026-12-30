@@ -32,8 +32,9 @@ func (app *App) showTableList() {
 				return
 			}
 			target := schema + "." + table
+			client := app.client
 			go func() {
-				estRows, pkCols, idxCount := app.client.TableInfo(schema, table)
+				estRows, pkCols, idxCount := client.TableInfo(schema, table)
 				pk := pkCols
 				if pk == "" {
 					pk = "—"
@@ -43,6 +44,10 @@ func (app *App) showTableList() {
 					schema, table, fmtCount(estRows), pk, idxCount,
 				)
 				app.tv.QueueUpdateDraw(func() {
+					// Drop stats that arrive after leaving the list or switching connection.
+					if page, _ := app.pages.GetFrontPage(); page != pageTableList || app.client != client {
+						return
+					}
 					curRow, _ := app.tableListWidget.GetSelection()
 					if curRow >= 1 {
 						cs := strings.TrimSpace(app.tableListWidget.GetCell(curRow, 0).Text)

@@ -4,6 +4,23 @@ Complete key bindings for every view in pgview.
 
 ---
 
+## Connection picker
+
+Shown at startup when no connection flags are given. Opened with `Ctrl+N` or `:connect` from the table list, data view, or schema browser.
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓` | Move selection |
+| `Enter` | Connect (asks for the password) |
+| `a` | Add a connection |
+| `e` | Edit the selected connection |
+| `d` | Delete the selected connection (type `y` to confirm) |
+| `Esc` | Cancel a running connection attempt; otherwise go back, or quit at startup |
+
+In the add / edit form: `Tab` moves between fields, `Ctrl+S` saves, `Esc` cancels.
+
+---
+
 ## Table list
 
 | Key | Action |
@@ -15,6 +32,7 @@ Complete key bindings for every view in pgview.
 | `r` | Refresh list |
 | `e` | Open SQL editor |
 | `Ctrl+A` | Toggle audit logging |
+| `Ctrl+N` or `:connect` | Switch connection |
 | `q` | Quit |
 
 ---
@@ -34,6 +52,7 @@ Complete key bindings for every view in pgview.
 | `r` | Re-run the current query |
 | `e` | Open SQL editor (pre-filled with last query) |
 | `Ctrl+A` | Toggle audit logging |
+| `Ctrl+N` or `:connect` | Switch connection |
 | `Esc` | Back to table list (clears filter) |
 
 ---
@@ -116,6 +135,7 @@ Opened with `d` from the table list or data view.
 | `Tab` / `Shift+Tab` | Cycle forward / backward through tabs |
 | `Enter` | View data rows for this table (not available on DDL tab) |
 | `e` | Open SQL editor |
+| `Ctrl+N` or `:connect` | Switch connection |
 | `Esc` | Back to table list |
 | `q` | Quit |
 

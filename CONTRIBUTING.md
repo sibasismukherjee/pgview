@@ -185,15 +185,19 @@ directly on the PR page.
 ```
 pgview/
 ├── main.go                  Entry point — flag parsing, prompts, connects to DB
+├── addconnection.go         `pgview add-connection` subcommand
 ├── Makefile                 Build, install, test, lint targets
 ├── CHANGELOG.md             Release history
 ├── internal/
+│   ├── config/
+│   │   └── connections.go   Saved connection profiles
 │   ├── db/
 │   │   ├── client.go        PostgreSQL connection, Query, Exec, TableInfo
 │   │   └── client_test.go
 │   └── tui/
 │       ├── app.go           App struct, layout, cmdBar, header/footer helpers
 │       ├── theme.go         Colour palette, OID constants, hotkey strings
+│       ├── connectionpicker.go  Connection picker and add/edit form
 │       ├── tableview.go     Table list page
 │       ├── dataview.go      Data rows page with filter prompt and cell viewer
 │       ├── filter.go        Filter DSL parser → SQL WHERE fragment

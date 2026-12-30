@@ -16,6 +16,10 @@ import (
 var version = "0.6.0"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "add-connection" {
+		os.Exit(addConnection(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	proxyURL := flag.String("url", "", "PostgreSQL proxy/connection URL (host:port or postgres://host:port/dbname)")
 	username := flag.String("username", "", "Database username")
 	password := flag.String("password", "", "Database password (prompted if omitted)")
@@ -45,6 +49,13 @@ func main() {
 	if *showVersion {
 		fmt.Printf("pgview %s\n", version)
 		os.Exit(0)
+	}
+
+	// Without connection details, pick a saved connection. The prompts below
+	// remain for partial flags and for input piped from a script.
+	if !connectionFlagSet(flag.CommandLine) && term.IsTerminal(int(os.Stdin.Fd())) {
+		tui.Run(nil, version, cfg, auditEnabled)
+		return
 	}
 
 	r := bufio.NewReader(os.Stdin)
@@ -84,7 +95,5 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: connection failed: %v\n", err)
 		os.Exit(1)
 	}
-	defer client.Close()
-
 	tui.Run(client, version, cfg, auditEnabled)
 }
