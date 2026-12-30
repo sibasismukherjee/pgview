@@ -11,7 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
-| [Unreleased](#unreleased) | — | Minor | Connection manager, query timeout |
+| [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
 | [v0.6.0](#v060) | 2026-03-31 | Minor | README redesign, simpler install |
 | [v0.5.1](#v051) | 2026-03-31 | Patch | SQL result bar, clipboard copy, export and array fixes |
 | [v0.5.0](#v050) | 2026-03-30 | Minor | Audit logging with restore SQL, DML confirmation, NULL display |
@@ -23,14 +23,15 @@ releases may change key bindings and defaults. Such changes are listed under
 
 ---
 
-## Unreleased
+## v0.7.0
 
-Save connections and switch between them, and stop runaway queries by default.
+**2026-12-30** · Save connections, stop runaway queries by default, and edit rows safely. Upgrading is recommended: earlier versions could change the wrong rows.
 
 **Highlights**
 - **Connection manager:** pick a saved connection at startup, or switch during a session with `Ctrl+N` or `:connect`. Passwords are never saved ([#9](https://github.com/sibasismukherjee/pgview/issues/9))
 - **Query timeout:** every query is stopped after 60 seconds by default, also behind pgBouncer in transaction mode ([#36](https://github.com/sibasismukherjee/pgview/issues/36))
 - `pgview add-connection` saves a connection from a script
+- **Demo kit:** `demo/start.sh` starts a local PostgreSQL with sample data and opens it in pgview
 
 **Fixes**
 - `numeric`, JSON, date, time, and other values are shown and exported as in `psql` ([#41](https://github.com/sibasismukherjee/pgview/issues/41))
@@ -45,7 +46,8 @@ Save connections and switch between them, and stop runaway queries by default.
 - The SQL editor only asks for confirmation above `dml_confirm_threshold` (50 rows), and no longer before every write. Set it to `-1` to always be asked
 - Exported timestamps and dates have a new format. Check scripts that read exported files
 
-**Changes:** [v0.6.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.6.0...main)
+- **Binaries:** Linux and macOS, amd64 and arm64
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.7.0) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.6.0...v0.7.0)
 
 ---
 

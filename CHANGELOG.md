@@ -4,7 +4,7 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ---
 
-## [Unreleased]
+## [v0.7.0] — 2026-12-30
 
 ### Added
 
@@ -20,6 +20,9 @@ All notable changes to pgview are documented here. For a short summary of each r
 - Works behind pgBouncer in transaction mode, where `SET statement_timeout` does not stick between statements
 - Configurable with `-query-timeout`, per saved connection, or with `query_timeout` in `config.yml`; `0` disables it
 - An export that times out is retried once
+
+**Demo kit**
+- `demo/start.sh` starts a local PostgreSQL with sample data and opens it in pgview
 
 ### Changed
 
@@ -287,6 +290,7 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ---
 
+[v0.7.0]: https://github.com/sibasismukherjee/pgview/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/sibasismukherjee/pgview/compare/v0.5.1...v0.6.0
 [v0.5.1]: https://github.com/sibasismukherjee/pgview/compare/v0.5.0...v0.5.1
 [v0.5.0]: https://github.com/sibasismukherjee/pgview/compare/v0.4.1...v0.5.0
