@@ -9,6 +9,9 @@ The full project board with timelines is at:
 
 | Version | Feature |
 |---------|---------|
+| v0.7.0 | Connection manager: save and switch between named connections ([#9](https://github.com/sibasismukherjee/pgview/issues/9)) |
+| v0.7.0 | Default query timeout, also behind pgBouncer ([#36](https://github.com/sibasismukherjee/pgview/issues/36)) |
+| v0.5.1 | Copy a cell or field to the clipboard ([#14](https://github.com/sibasismukherjee/pgview/issues/14)) |
 | v0.5.0 | NULL vs empty string visual distinction (`∅` / `''`) across all views ([#18](https://github.com/sibasismukherjee/pgview/issues/18)) |
 | v0.5.0 | Audit logging with DML confirmation and restore SQL generation |
 | v0.5.0 | Configurable audit directory (flag / env / config.yml) |
@@ -32,7 +35,6 @@ The full project board with timelines is at:
 - **Schema browser: column comments** — show `COMMENT ON COLUMN` in the Columns tab ([#24](https://github.com/sibasismukherjee/pgview/issues/24))
 - **Schema browser: FK details** — show target table and column in the Constraints tab ([#25](https://github.com/sibasismukherjee/pgview/issues/25))
 - **Export: tab-complete file path** — filesystem completion in the export path prompt ([#26](https://github.com/sibasismukherjee/pgview/issues/26))
-- **Copy cell / row to clipboard** ([#14](https://github.com/sibasismukherjee/pgview/issues/14))
 
 ---
 
@@ -53,7 +55,6 @@ The full project board with timelines is at:
 
 ## Aug – Sep 2026
 
-- **Connection manager** — save and switch between named connections ([#9](https://github.com/sibasismukherjee/pgview/issues/9))
 - **Live activity monitor** — show running queries and locks ([#19](https://github.com/sibasismukherjee/pgview/issues/19))
 
 ---
