@@ -66,6 +66,7 @@ type App struct {
 
 	sqlHistory   []string     // most-recent-first; capped at 50
 	tableColumns []columnInfo // columns of curTable, populated on first load
+	dataIsTable  bool         // the data view shows curTable, not a SQL result
 	exportSQL    string       // unlimited query for the current data view (no LIMIT/OFFSET)
 
 	// Table stats cache — populated once per curTable, used in footer.

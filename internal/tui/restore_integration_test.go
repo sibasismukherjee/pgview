@@ -120,7 +120,7 @@ func TestRestoreRoundTrip(t *testing.T) {
 		"DELETE FROM nokey",
 		"DELETE FROM customers",
 	} {
-		_, notUndoable, err := app.execAudited(sql, dmlStmtType(sql))
+		_, notUndoable, err := app.execAudited(sql, dmlStmtType(sql), anyRows)
 		if err != nil || notUndoable != "" {
 			t.Errorf("%s: %v, not undoable: %q", sql, err, notUndoable)
 		}
@@ -148,14 +148,14 @@ func TestRestoreRoundTrip(t *testing.T) {
 
 func TestInsertResultIsUnchanged(t *testing.T) {
 	app := auditedApp(t)
-	r, _, err := app.execAudited("INSERT INTO orders VALUES (5, 'x'), (6, 'y') RETURNING name", "INSERT")
+	r, _, err := app.execAudited("INSERT INTO orders VALUES (5, 'x'), (6, 'y') RETURNING name", "INSERT", anyRows)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(r.Columns, []string{"name"}) || len(r.Rows) != 2 || !slices.Equal(r.Rows[1], []string{"y"}) || r.Tag != "INSERT 0 2" {
 		t.Errorf("result = %+v", r)
 	}
-	r, _, err = app.execAudited("INSERT INTO orders VALUES (7, 'z')", "INSERT")
+	r, _, err = app.execAudited("INSERT INTO orders VALUES (7, 'z')", "INSERT", anyRows)
 	if err != nil || len(r.Columns) != 0 || len(r.Rows) != 0 {
 		t.Errorf("result = %+v, %v", r, err)
 	}
@@ -174,7 +174,7 @@ func TestNotUndoable(t *testing.T) {
 		{"WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d", "only INSERT, UPDATE, and DELETE"},
 		{"DROP TABLE nokey", "only INSERT, UPDATE, and DELETE"},
 	} {
-		_, reason, err := app.execAudited(tc.sql, dmlStmtType(tc.sql))
+		_, reason, err := app.execAudited(tc.sql, dmlStmtType(tc.sql), anyRows)
 		if err != nil || !strings.Contains(reason, tc.reason) {
 			t.Errorf("%s: reason %q, %v; want %q", tc.sql, reason, err, tc.reason)
 		}
@@ -190,7 +190,7 @@ func TestNotUndoable(t *testing.T) {
 	// Nothing to record: a query, a failed write, and a write without effect.
 	before, _ := os.ReadFile(app.restoreLogger.Path())
 	for _, sql := range []string{"SELECT 1", "UPDATE missing SET a = 1", "UPDATE big SET n = 2 WHERE id = -1"} {
-		if _, reason, _ := app.execAudited(sql, dmlStmtType(sql)); reason != "" {
+		if _, reason, _ := app.execAudited(sql, dmlStmtType(sql), anyRows); reason != "" {
 			t.Errorf("%s: %s", sql, reason)
 		}
 	}

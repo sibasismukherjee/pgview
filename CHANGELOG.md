@@ -29,6 +29,11 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ### Fixed
 
+- Row editor ([#39](https://github.com/sibasismukherjee/pgview/issues/39)):
+  - Saving a row uses the whole primary key. Before, only its first column was used, so other rows with the same value were changed too
+  - A row of a table without a primary key can no longer be edited. Before, its first column was used to find the row
+  - A save that does not change exactly one row is rolled back and reported
+  - SQL editor results are read-only in the row viewer. Before, a save changed the table opened last
 - Audit restore file ([#37](https://github.com/sibasismukherjee/pgview/issues/37)):
   - Restore statements and the audit log use the table named in the SQL. Before, they used the table opened last, so the restore file could change the wrong table or stay empty
   - An `INSERT` of several rows is fully undone. Before, only the first row was removed

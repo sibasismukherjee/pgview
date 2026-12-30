@@ -195,6 +195,27 @@ func (c *Client) TableInfo(schema, table string) (estRows int64, pkCols string, 
 	return
 }
 
+// PrimaryKey returns the primary key columns of a table, or none.
+func (c *Client) PrimaryKey(schema, table string) ([]string, error) {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	r, err := c.Query(fmt.Sprintf(`
+		SELECT a.attname
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+		WHERE i.indisprimary AND n.nspname = %s AND c.relname = %s
+		ORDER BY a.attnum`, quote(schema), quote(table)))
+	if err != nil {
+		return nil, err
+	}
+	cols := make([]string, len(r.Rows))
+	for i, row := range r.Rows {
+		cols[i] = row[0]
+	}
+	return cols, nil
+}
+
 // ListSchemas returns all non-system schemas.
 func (c *Client) ListSchemas() (*QueryResult, error) {
 	return c.Query(`

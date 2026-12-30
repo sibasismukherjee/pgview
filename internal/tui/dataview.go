@@ -108,6 +108,7 @@ func (app *App) showData() {
 }
 
 func (app *App) loadData() {
+	app.dataIsTable = true
 	t := app.dataWidget
 	t.Clear()
 
