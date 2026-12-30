@@ -109,7 +109,7 @@ git clone https://github.com/sibasismukherjee/pgview.git && cd pgview
 make install   # installs to $(go env GOPATH)/bin
 ```
 
-**Requires:** Go 1.22+ (source build only). No runtime dependencies.
+**Requires:** Go 1.25+ (source build only). No runtime dependencies.
 
 > **Windows:** All commands work inside [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install).
 > Install the Linux binary and run `pgview` from the WSL2 terminal.
