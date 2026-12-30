@@ -1,10 +1,35 @@
 # Changelog
 
-All notable changes to pgview are documented here.
+All notable changes to pgview are documented here. For a short summary of each release, see [RELEASE.md](RELEASE.md).
 
 ---
 
 ## [Unreleased]
+
+### Added
+
+**Connection manager** (closes [#9](https://github.com/sibasismukherjee/pgview/issues/9))
+- Connection picker at startup when no connection flags are given: `Enter` connects, `a` / `e` / `d` add, edit, and delete, `Esc` quits
+- `Ctrl+N` or `:connect` opens the picker during a session. The current connection stays open until the new one succeeds
+- `pgview add-connection --name … --host … --user …` saves a connection from a script
+- Connections are stored in `~/.pgview/connections.json`. Passwords are never saved; pgview asks on each connect
+- With audit logging on, switching connection finishes the audit session and starts a new one, so a restore file only ever covers one database
+
+**Query timeout** (closes [#36](https://github.com/sibasismukherjee/pgview/issues/36))
+- Every query, read or write, is stopped after 60 seconds by default. The query is cancelled on the server and the connection stays usable
+- Works behind pgBouncer in transaction mode, where `SET statement_timeout` does not stick between statements
+- Configurable with `-query-timeout`, per saved connection, or with `query_timeout` in `config.yml`; `0` disables it
+- An export that times out is retried once
+
+### Changed
+
+- Queries that take longer than 60 seconds used to run to the end and are now stopped. Set `query_timeout` to allow more time
+- With audit logging on, an `UPDATE` or `DELETE` is reported as not run when reading the original rows for the restore file fails. Before, the error only said that the transaction was aborted
+- `pgview` without connection flags opens the picker instead of prompting for host, username, database, and password. The prompts remain when only some connection flags are given or when input is piped
+
+### Fixed
+
+- pgview builds and its tests pass on Windows, for development only. Released platforms are unchanged
 
 ---
 
@@ -55,8 +80,8 @@ All notable changes to pgview are documented here.
 
 **Audit logging**
 - `Ctrl+A` toggles audit mode; a `● AUDIT` badge appears in the header (amber while no DML has run, red after the first DML)
-- Every statement (SELECT, DML, filter, stats) is written to a JSON-L audit log in `~/.pgview/sessions/` (configurable)
-- A companion restore SQL file is written alongside the audit log with the inverse DML (UPDATEs become the original values, DELETEs become INSERTs, INSERTs become DELETE keyed on the RETURNING PK) so the session can be rolled back with `tac restore_*.sql | grep -v '^--' | psql`
+- Every statement (SELECT, DML, filter, stats) is written to a plain-text audit log in `~/.pgview/sessions/` (configurable)
+- A companion restore SQL file is written alongside the audit log with the inverse DML (UPDATEs become the original values, DELETEs become INSERTs, INSERTs become DELETE keyed on the RETURNING PK) so the session can be rolled back with `tac <restore file> | grep -v '^--' | psql`
 - DML confirmation prompt fires before any `UPDATE`, `DELETE`, or `TRUNCATE` that would affect more than the configured threshold (default 50 rows); the threshold is checked via `COUNT(*)` using the same WHERE clause
 - `-audit` flag and `PGVIEW_AUDIT=1` env var pre-enable audit mode at startup
 - Ctrl+A prompts for the log directory (pre-filled with the resolved default) before enabling; accepts `Enter` to confirm or `Esc` to cancel
@@ -232,7 +257,7 @@ All notable changes to pgview are documented here.
 
 ---
 
-## [v0.2.0] — 2026-03-25
+## [v0.2.0] — 2026-03-26
 
 ### Added
 

@@ -66,6 +66,24 @@ keyboard-driven PostgreSQL viewer that stays out of the way.
 A running PostgreSQL instance (local or via a proxy) is needed for manual
 testing; the automated tests are unit tests and do not require one.
 
+### Developing on Windows
+
+pgview does not ship a Windows binary; users run it from WSL2. The code base
+does build and test on Windows, so you can develop from there using Cygwin or
+Git Bash with the regular Windows Go toolchain:
+
+- `make build` writes `bin/pgview.exe`. Without `make`, run `go build -o bin/ .`
+- Go resolves `~` from `%USERPROFILE%`, not from Cygwin's `$HOME`. Your config is
+  in `C:\Users\<you>\.pgview\`, even when the Cygwin home is somewhere else.
+- `go test -race` needs a C compiler (cgo). Plain `go test ./...` does not, and CI
+  runs the race detector on every PR.
+- Check the shipped platforms before pushing:
+  `GOOS=linux go vet ./... && GOOS=darwin go vet ./...`
+
+Keep the code portable: use `os.Stdin.Fd()` rather than `syscall.Stdin`,
+`filepath.Join` for paths, and `setTestHome` in TUI tests that need a home
+directory. `.gitattributes` keeps LF line endings on every platform.
+
 ### Clone and build
 
 ```bash
@@ -79,6 +97,14 @@ make build          # produces ./pgview binary
 
 ```bash
 make test           # go test -race -count=1 ./...
+```
+
+Integration tests need PostgreSQL, and pgBouncer in transaction mode for the
+query timeout tests (skipped when `PGBOUNCER_ADDR` is not set):
+
+```bash
+PGHOST=localhost PGPORT=5432 PGBOUNCER_ADDR=localhost:6432 \
+  go test -tags integration ./internal/db/... ./internal/tui/...
 ```
 
 ### Run the linter
@@ -124,6 +150,25 @@ make install        # go install — places binary in $(go env GOPATH)/bin
 7. Address review feedback. Keep commits focused; squash fixups before the
    PR is merged.
 
+### Documentation checklist
+
+For every user-visible change, update in the same PR:
+
+- `README.md` and `.github/wiki/`
+- `CHANGELOG.md`, under `[Unreleased]`
+- `RELEASE.md`, under `Unreleased`: highlights and upgrade notes only
+- `.github/pgview-features.yml`, for a new feature
+
+The [documentation site](https://sibasismukherjee.github.io/pgview.html) is in
+[its own repository](https://github.com/sibasismukherjee/sibasismukherjee.github.io).
+Merging to `main` syncs the feature cards, version, logo, and demo GIF. Everything
+else in `pgview.html` and `try-pgview.html` (flags, key bindings, guides) is
+written by hand and needs its own PR there.
+
+For a release, rename `Unreleased` to the version in `CHANGELOG.md` and
+`RELEASE.md`, and add the date, binaries, and links. The GitHub release text is
+taken from `CHANGELOG.md`.
+
 ### What makes a good PR
 
 - Solves one problem (not three)
@@ -167,15 +212,21 @@ directly on the PR page.
 ```
 pgview/
 ├── main.go                  Entry point — flag parsing, prompts, connects to DB
+├── addconnection.go         `pgview add-connection` subcommand
 ├── Makefile                 Build, install, test, lint targets
-├── CHANGELOG.md             Release history
+├── CHANGELOG.md             All changes, per release
+├── RELEASE.md               Summary and upgrade notes per release
 ├── internal/
+│   ├── config/
+│   │   └── connections.go   Saved connection profiles
 │   ├── db/
 │   │   ├── client.go        PostgreSQL connection, Query, Exec, TableInfo
+│   │   ├── timeout.go       Query timeout
 │   │   └── client_test.go
 │   └── tui/
 │       ├── app.go           App struct, layout, cmdBar, header/footer helpers
 │       ├── theme.go         Colour palette, OID constants, hotkey strings
+│       ├── connectionpicker.go  Connection picker and add/edit form
 │       ├── tableview.go     Table list page
 │       ├── dataview.go      Data rows page with filter prompt and cell viewer
 │       ├── filter.go        Filter DSL parser → SQL WHERE fragment

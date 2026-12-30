@@ -61,12 +61,21 @@ const (
 	// Tables view
 	hotkeysTableList = "\n" +
 		"  [#569cd6]<↵>[-] view  [#569cd6]<d>[-] schema  [#6a6a6a]│[-]  [#569cd6]</>[-] search  [#569cd6]<r>[-] refresh\n" +
-		"  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit  [#569cd6]<q>[-] quit"
+		"  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit  [#569cd6]<Ctrl+N>[-] connections  [#569cd6]<q>[-] quit"
+
+	// Connection picker
+	hotkeysConnections = "\n" +
+		"  [#569cd6]<↵>[-] connect  [#6a6a6a]│[-]  [#569cd6]<a>[-] add  [#569cd6]<e>[-] edit  [#569cd6]<d>[-] delete" +
+		"  [#6a6a6a]│[-]  [#569cd6]<Esc>[-] "
+
+	// Connection add/edit form
+	hotkeysConnectionForm = "\n" +
+		"  [#569cd6]<Tab>[-] next field  [#569cd6]<Ctrl+S>[-] save  [#569cd6]<Esc>[-] cancel"
 
 	// Data view — row 1: navigation/pagination/filter; row 2: view/actions
 	hotkeysData = "\n" +
 		"  [#569cd6]<Esc>[-] back  [#569cd6]<g>[-] top  [#569cd6]<G>[-] bottom" +
-		"  [#6a6a6a]│[-]  [#569cd6]<n>/<p>[-] page  [#6a6a6a]│[-]  [#569cd6]</>[-] filter\n" +
+		"  [#6a6a6a]│[-]  [#569cd6]<n>/<p>[-] page  [#6a6a6a]│[-]  [#569cd6]</>[-] filter  [#569cd6]<Ctrl+N>[-] connections\n" +
 		"  [#569cd6]<d>[-] schema  [#569cd6]<f>[-] row view/edit  [#569cd6]<E>[-] export" +
 		"  [#6a6a6a]│[-]  [#569cd6]<y>[-] copy cell  [#569cd6]<r>[-] refresh  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit"
 
@@ -83,7 +92,7 @@ const (
 	hotkeysSchema = "\n" +
 		"  [#569cd6]<1>[-] Columns  [#569cd6]<2>[-] Indexes  [#569cd6]<3>[-] Constraints  [#569cd6]<4>[-] DDL" +
 		"  [#6a6a6a]│[-]  [#569cd6]<Tab>[-] next tab\n" +
-		"  [#569cd6]<↵>[-] view data  [#569cd6]<e>[-] SQL  [#569cd6]<Esc>[-] back  [#569cd6]<q>[-] quit"
+		"  [#569cd6]<↵>[-] view data  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+N>[-] connections  [#569cd6]<Esc>[-] back  [#569cd6]<q>[-] quit"
 
 	// SQL editor — row 1: editor keys; row 2: panel hints
 	hotkeysSQL = "\n" +

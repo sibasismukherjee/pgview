@@ -12,6 +12,13 @@ features:
   - name: "Connect Anywhere"
     description: "host:port, pgBouncer, RDS Proxy, SSH tunnel, or a full postgres:// DSN. PgBouncer simple-query protocol supported."
 
+  - name: "Connection Manager"
+    description: "Save named connections, pick one at startup, and switch database mid-session. Passwords are never stored — pgview asks on each connect."
+    key: "Ctrl+N"
+
+  - name: "Query Timeout"
+    description: "Every query is stopped after 60 seconds by default, so an accidental full scan can't run away. Works behind pgBouncer in transaction mode; configurable per connection."
+
   - name: "NULL vs Empty String"
     description: "SQL NULL renders as ∅ and empty string as '' in all views — visually distinct and never ambiguous."
 

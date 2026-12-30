@@ -80,52 +80,98 @@ type App struct {
 	auditDir            string // directory for log files; "" = ~/.pgview/sessions/
 	version             string
 	dmlConfirmThreshold int // 0 = disabled, -1 = always confirm, default 50
+
+	cfg            Config
+	auditOnConnect bool           // start auditing with the first connection (-audit)
+	auditSummaries []auditSummary // finished audit sessions, printed on exit
+	exports        int            // running background exports; they hold app.client
 }
 
-// Run initialises and starts the TUI. Blocks until the user quits.
+// auditSummary describes one finished audit session.
+type auditSummary struct {
+	auditPath, restorePath string
+	dmlCount               int
+}
+
+// Run initialises and starts the TUI. Blocks until the user quits, then closes
+// the active connection. A nil client opens the connection picker first.
 // cfg supplies the DML confirmation threshold and audit log directory from
 // config/flags/env. auditEnabled pre-enables audit mode as if the user pressed
 // Ctrl+A at startup (equivalent to -audit flag or PGVIEW_AUDIT=1 env var).
 func Run(client *db.Client, version string, cfg Config, auditEnabled bool) {
-	app := &App{
-		tv:                  tview.NewApplication(),
-		pages:               tview.NewPages(),
-		client:              client,
-		version:             version,
-		dmlConfirmThreshold: cfg.DMLConfirmThreshold,
-		auditDir:            cfg.AuditDir,
-	}
-	app.dbName = client.CurrentDB()
-	app.dbUser = client.CurrentUser()
-	if u, err := url.Parse(client.DSN); err == nil && u.Host != "" {
-		app.dbHost = u.Host
-	} else {
-		app.dbHost = "?"
-	}
-
-	app.buildLayout()
-	app.setConnPanel()
-	if auditEnabled {
-		app.startAudit() // pre-enable: skip the directory prompt
-	}
-	app.showTableList()
-
-	app.tv.SetRoot(app.layout, true).EnableMouse(true)
-	app.setupMouseCapture()
+	app := newApp(client, version, cfg, auditEnabled)
 	if err := app.tv.Run(); err != nil {
 		fmt.Printf("TUI error: %v\n", err)
 	}
-	// Close audit/restore loggers on exit, then print a summary to stdout.
-	if app.auditLogger != nil {
-		auditPath := app.auditLogger.Path()
-		dmlCount := app.auditLogger.DMLCount()
-		restorePath := ""
-		if app.restoreLogger != nil {
-			app.restoreLogger.Close()
-			restorePath = app.restoreLogger.Path()
-		}
-		app.auditLogger.Close(restorePath)
-		printAuditSummary(auditPath, restorePath, dmlCount)
+	// Close audit/restore loggers on exit, then print a summary per session.
+	app.finishAudit()
+	for _, s := range app.auditSummaries {
+		printAuditSummary(s.auditPath, s.restorePath, s.dmlCount)
+	}
+	if app.client != nil {
+		app.client.Close()
+	}
+}
+
+// newApp builds the UI and opens its first page, ready for app.tv.Run.
+func newApp(client *db.Client, version string, cfg Config, auditEnabled bool) *App {
+	app := &App{
+		tv:                  tview.NewApplication(),
+		pages:               tview.NewPages(),
+		version:             version,
+		dmlConfirmThreshold: cfg.DMLConfirmThreshold,
+		auditDir:            cfg.AuditDir,
+		auditOnConnect:      auditEnabled,
+		cfg:                 cfg,
+	}
+	app.buildLayout()
+	if client == nil {
+		app.setConnPanel()
+		app.showConnections()
+	} else {
+		client.SetQueryTimeout(cfg.QueryTimeout)
+		app.useClient(client, client.CurrentDB(), client.CurrentUser())
+	}
+	app.tv.SetRoot(app.layout, true).EnableMouse(true)
+	app.setupMouseCapture()
+	return app
+}
+
+// useClient makes client the active connection and shows its table list. State
+// belonging to the previous connection is dropped, except the SQL history. An
+// active audit session is finished and a new one started, so that a restore
+// file never mixes statements from two databases.
+func (app *App) useClient(client *db.Client, dbName, dbUser string) {
+	audited := app.auditMode || app.auditOnConnect
+	app.auditOnConnect = false
+	app.finishAudit()
+
+	if app.client != nil {
+		go app.client.CloseWhenIdle() // table stats may still be loading
+	}
+	app.client = client
+	app.dbName = dbName
+	app.dbUser = dbUser
+	app.dbHost = "?"
+	if u, err := url.Parse(client.DSN); err == nil && u.Host != "" {
+		app.dbHost = u.Host
+	}
+
+	app.curTable = ""
+	app.lastSQL = ""
+	app.exportSQL = ""
+	app.dataOffset = 0
+	app.dataFilter = ""
+	app.dataRowCount = 0
+	app.tableColumns = nil
+	app.statsCachedTable = ""
+	app.statsFooter = ""
+	app.lastDMLBar.SetText("")
+
+	app.setConnPanel()
+	app.showTableList()
+	if audited {
+		app.startAudit() // last, so that its footer message stays visible
 	}
 }
 
@@ -306,9 +352,13 @@ func (app *App) setHeader(pageTitle, subtitle string) {
 // Row 1: blank  Row 2: pg logo top  Row 3: pg logo mid + view + audit badge
 // Row 4: pg logo bottom  Row 5: user@db · host (full, no truncation)
 func (app *App) setConnPanel() {
+	who, host := app.dbUser+"@"+app.dbName, app.dbHost
+	if app.client == nil {
+		who, host = "not connected", "—"
+	}
 	app.connPanel.SetText(fmt.Sprintf(
 		"\n [#569cd6]┌─╮[#00a080]╭─╮[-]\n [#569cd6]├─╯[#00a080]│ ╰╮[-] [white::b]view[-]%s\n [#569cd6]╵  [#00a080]└──╯[-]\n [#969696]%s[#6a6a6a] · [-][#969696]%s[-]",
-		app.auditBadge(), app.dbUser+"@"+app.dbName, app.dbHost,
+		app.auditBadge(), who, host,
 	))
 }
 
@@ -381,7 +431,7 @@ func (app *App) showCmdBar(label, placeholder string, done func(key tcell.Key)) 
 }
 
 func (app *App) hideCmdBar() {
-	app.cmdBar.SetLabel("").SetText("").SetPlaceholder("")
+	app.cmdBar.SetLabel("").SetText("").SetPlaceholder("").SetMaskCharacter(0)
 	app.tv.SetFocus(app.pages)
 }
 
@@ -401,8 +451,32 @@ func (app *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyCtrlA:
 		app.toggleAuditMode()
 		return nil
+	case tcell.KeyCtrlN:
+		app.showConnections()
+		return nil
+	}
+	if event.Rune() == ':' {
+		app.showCommandPrompt()
+		return nil
 	}
 	return event
+}
+
+// showCommandPrompt reads a ':' command, vim-style.
+func (app *App) showCommandPrompt() {
+	app.showCmdBar("[::b]:[::-]", "connect", func(key tcell.Key) {
+		command := strings.TrimSpace(app.cmdBar.GetText())
+		app.hideCmdBar()
+		if key != tcell.KeyEnter || command == "" {
+			return
+		}
+		switch command {
+		case "connect":
+			app.showConnections()
+		default:
+			app.setFooter(fmt.Sprintf("[#f44747]Unknown command: %s[-]  [#6a6a6a](available: connect)[-]", tview.Escape(command)))
+		}
+	})
 }
 
 // toggleAuditMode disables audit if currently on, or prompts for the log
@@ -477,6 +551,23 @@ func (app *App) startAudit() {
 	app.setFooter(fmt.Sprintf("[#ffc300]● Audit ON  — %s[-]", al.Path()))
 }
 
+// finishAudit closes the current audit session, if any, and keeps its summary
+// for printing on exit.
+func (app *App) finishAudit() {
+	if app.auditLogger == nil {
+		return
+	}
+	s := auditSummary{auditPath: app.auditLogger.Path(), dmlCount: app.auditLogger.DMLCount()}
+	if app.restoreLogger != nil {
+		app.restoreLogger.Close()
+		s.restorePath = app.restoreLogger.Path()
+	}
+	app.auditLogger.Close(s.restorePath)
+	app.auditSummaries = append(app.auditSummaries, s)
+	app.auditLogger, app.restoreLogger = nil, nil
+	app.auditMode = false
+}
+
 // auditBadge returns the tview-markup badge string when audit mode is active, else "".
 // Amber while no DML has been executed; red once ≥1 DML statement is logged.
 func (app *App) auditBadge() string {
@@ -494,10 +585,11 @@ func (app *App) auditBadge() string {
 // It is a no-op when audit mode is off. After DML statements it refreshes the
 // connPanel badge (amber→red transition) and calls setConnPanel.
 func (app *App) logAudit(r audit.Record) {
-	if !app.auditMode || app.auditLogger == nil {
+	logger := app.auditLogger
+	if !app.auditMode || logger == nil {
 		return
 	}
-	app.auditLogger.Log(r)
+	logger.Log(r)
 	switch r.Type {
 	case audit.StmtUpdate, audit.StmtInsert, audit.StmtDelete, audit.StmtDDL:
 		app.setConnPanel()

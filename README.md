@@ -45,11 +45,13 @@ An order pipeline is failing. You ssh into the prod box, launch pgview, and star
 /  status=failed amount>0
 ```
 
-You spot the bad rows. Press `f` to open the row viewer, inspect every field, and confirm the issue. Switch to the SQL editor (`e`), turn on audit mode (`Ctrl+A`), and run the fix. Every statement — SELECT, UPDATE — is written to a JSON-L log with a **companion restore SQL file**. If anything goes wrong, one command rolls it all back:
+You spot the bad rows. Press `f` to open the row viewer, inspect every field, and confirm the issue. Switch to the SQL editor (`e`), turn on audit mode (`Ctrl+A`), and run the fix. Every statement — SELECT, UPDATE — is written to a log file with a **companion restore SQL file**. If anything goes wrong, run the restore file in reverse to undo the session. pgview prints the command with the right file name when you quit:
 
 ```bash
-tac ~/.pgview/sessions/restore_*.sql | grep -v '^--' | psql
+tac ~/.pgview/sessions/restore_mydb_20260331_091355_a1b2c3d4.sql | grep -v '^--' | psql
 ```
+
+Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. Open the table you want to change before you start the SQL editor, because the restore file is written for the table opened last ([#37](https://github.com/sibasismukherjee/pgview/issues/37)).
 
 Audit mode also asks for confirmation before any DML that touches more than 50 rows. You won't accidentally UPDATE the whole table.
 
@@ -117,13 +119,68 @@ make install   # installs to $(go env GOPATH)/bin
 ## Connect
 
 ```bash
-pgview                                                      # interactive prompts
+pgview                                                      # pick a saved connection
 pgview -url myhost:5432 -username alice -dbname orders      # explicit flags
 pgview -url "postgres://alice:secret@localhost/orders"       # full DSN
 pgview -url localhost -sslmode disable -audit               # local dev + audit on
 ```
 
-Running `pgview` with no flags opens an interactive prompt sequence asking for host, username, database name, and password (input hidden). Press `Enter` to accept any shown default.
+If you give some connection flags but leave out others, pgview prompts for what is missing (password input is hidden).
+
+### Saved connections
+
+Running `pgview` with no connection flags opens the connection picker. Press `a` to add your first connection.
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` | Move selection |
+| `Enter` | Connect (asks for the password) |
+| `a` / `e` / `d` | Add / edit / delete a connection |
+| `Esc` | Quit at startup; go back during a session. Cancels a connection attempt in progress |
+
+To switch database without restarting, press `Ctrl+N` or type `:connect` in the table list, data view, or schema browser. The current connection stays open until the new one succeeds. If audit logging is on, each connection gets its own audit log and restore file.
+
+Connections can also be added from a script:
+
+```console
+$ pgview add-connection --name staging --host db.example.com --user alice --dbname orders
+Saved connection "staging" to /home/alice/.pgview/connections.json
+```
+
+Optional flags: `--port` (default 5432), `--dbname` (default postgres), `--sslmode` (default prefer), and `--query-timeout` (see [Query timeout](#query-timeout)).
+
+Connections are stored in `~/.pgview/connections.json`:
+
+```json
+{
+  "connections": [
+    {
+      "name": "staging",
+      "host": "db.example.com",
+      "port": 5432,
+      "dbname": "orders",
+      "user": "alice",
+      "sslmode": "prefer"
+    }
+  ]
+}
+```
+
+`name`, `host`, and `user` are required. **Passwords are never saved**: pgview asks each time you connect.
+
+### Query timeout
+
+Every query, read or write, is stopped after **60 seconds**, so an accidental full scan on a big table does not keep running. A stopped write is rolled back. An export that times out is retried once.
+
+Change the limit in one of these places. The first one that is set wins:
+
+1. `-query-timeout 5m` on the command line, for all connections in that session
+2. The connection's **Query timeout** field in the picker, `--query-timeout` of `add-connection`, or `"query_timeout": "10s"` in `connections.json`
+3. `query_timeout: 30s` in `~/.pgview/config.yml`
+
+Use `0` for no limit. A plain number means seconds.
+
+This also works behind pgBouncer in transaction mode, where `SET statement_timeout` does not stick between statements: pgview asks the server to cancel the query instead of relying on session state. If the server does not respond to that within 5 seconds, pgview closes the connection. Reconnect with `Ctrl+N`, and check whether a write was applied.
 
 ---
 
@@ -131,11 +188,13 @@ Running `pgview` with no flags opens an interactive prompt sequence asking for h
 
 | | |
 |---|---|
+| **Connection manager** | Save named connections, pick one at startup, and switch with `Ctrl+N` or `:connect` — passwords are never stored |
+| **Query timeout** | Stops any query after 60 seconds by default, also behind pgBouncer in transaction mode — configurable per connection |
 | **Filter DSL** | `col=val`, `col=%sub%`, `col>val`, free text — array and JSONB columns match element-wise |
 | **SQL editor** | Full-screen editor with schema-aware `Tab` completion and a template panel pre-filled with real column names |
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |
 | **Row viewer & editor** | Open any row with `f`, edit any field, save with `Ctrl+S` — NULL and empty string are visually distinct |
-| **Audit logging** | `Ctrl+A` logs every statement to JSON-L; a companion restore SQL file lets you undo the entire session |
+| **Audit logging** | `Ctrl+A` logs every statement to a file; a companion restore SQL file lets you undo changes |
 | **DML confirmation** | Configurable row threshold — pgview asks before any write that touches more than N rows |
 | **Schema browser** | `d` opens a 4-tab panel: Columns, Indexes, Constraints, and a reconstructed DDL view |
 | **Fuzzy table search** | `/` from the table list searches across all schemas instantly |
@@ -151,7 +210,7 @@ Running `pgview` with no flags opens an interactive prompt sequence asking for h
 2. Fork → branch from `main` → PR
 3. Run `make test lint` locally — CI blocks on failures
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for code style, commit format, and the full pipeline checklist.
+See [RELEASE.md](RELEASE.md) for the release history, and [CONTRIBUTING.md](CONTRIBUTING.md) for code style, commit format, and the full pipeline checklist.
 
 ---
 

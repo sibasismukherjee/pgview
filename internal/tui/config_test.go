@@ -4,12 +4,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/sibasismukherjee/pgview/internal/config"
 )
 
 func writeConfigFile(t *testing.T, content string) (cleanup func()) {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("HOME", dir) // LoadConfig uses os.UserHomeDir() → $HOME
+	setTestHome(t, dir)
 	cfgDir := filepath.Join(dir, ".pgview")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -22,7 +25,7 @@ func writeConfigFile(t *testing.T, content string) (cleanup func()) {
 
 func TestLoadConfigDefault(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setTestHome(t, dir)
 	cfg := LoadConfig()
 	if cfg.DMLConfirmThreshold != defaultConfirmThreshold {
 		t.Errorf("DMLConfirmThreshold: got %d, want %d", cfg.DMLConfirmThreshold, defaultConfirmThreshold)
@@ -76,7 +79,7 @@ func TestLoadConfigAuditDir(t *testing.T) {
 
 func TestLoadConfigAuditDirTilde(t *testing.T) {
 	writeConfigFile(t, "audit_dir: ~/audit-logs\n")
-	// HOME was set by writeConfigFile; resolve it the same way LoadConfig does.
+	// The home directory was set by writeConfigFile; resolve it the same way LoadConfig does.
 	home, _ := os.UserHomeDir()
 	cfg := LoadConfig()
 	want := filepath.Join(home, "audit-logs")
@@ -89,5 +92,41 @@ func TestLoadConfigAuditDirInlineComment(t *testing.T) {
 	writeConfigFile(t, "audit_dir: /tmp/pgview-logs # custom path\n")
 	if got := LoadConfig().AuditDir; got != "/tmp/pgview-logs" {
 		t.Errorf("got %q, want /tmp/pgview-logs", got)
+	}
+}
+
+func TestLoadConfigQueryTimeout(t *testing.T) {
+	for content, want := range map[string]time.Duration{
+		"":                              time.Minute,
+		"query_timeout: 5m # reports\n": 5 * time.Minute,
+		"query_timeout: 90\n":           90 * time.Second,
+		"query_timeout: 0\n":            0,
+		"query_timeout: soon\n":         time.Minute, // invalid: keep the guard
+	} {
+		writeConfigFile(t, content)
+		if got := LoadConfig().QueryTimeout; got != want {
+			t.Errorf("%q: got %v, want %v", content, got, want)
+		}
+	}
+}
+
+func TestQueryTimeoutPrecedence(t *testing.T) {
+	plain, strict, off := config.Connection{}, config.Connection{QueryTimeout: "10s"}, config.Connection{QueryTimeout: "0"}
+	cfg := Config{QueryTimeout: time.Minute}
+	flag := Config{QueryTimeout: 5 * time.Minute, QueryTimeoutFixed: true}
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		conn config.Connection
+		want time.Duration
+	}{
+		{"config.yml", cfg, plain, time.Minute},
+		{"connection over config.yml", cfg, strict, 10 * time.Second},
+		{"connection without limit", cfg, off, 0},
+		{"flag over connection", flag, strict, 5 * time.Minute},
+	} {
+		if got := tc.cfg.queryTimeoutFor(tc.conn); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

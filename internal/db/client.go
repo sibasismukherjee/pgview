@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,6 +16,15 @@ import (
 type Client struct {
 	conn *pgx.Conn
 	DSN  string
+
+	ctx    context.Context // parent of every statement; cancelled by Close
+	cancel context.CancelFunc
+	// inUse is read-locked while a statement runs, so the connection is never
+	// closed underneath a background goroutine that is still using it.
+	inUse sync.RWMutex
+
+	timeout     time.Duration // limit per statement; 0 = none
+	cancelGrace time.Duration // see defaultCancelGrace
 }
 
 // QueryResult holds column names and string-formatted rows.
@@ -32,17 +43,25 @@ type QueryResult struct {
 // and appear to succeed, only to fail when a real query is routed elsewhere.
 // For a human-operated TUI the efficiency difference is imperceptible.
 func Connect(proxyURL, username, password, dbname, sslmode string) (*Client, error) {
+	return ConnectContext(context.Background(), proxyURL, username, password, dbname, sslmode)
+}
+
+// ConnectContext is Connect with a context that bounds the connection attempt.
+// The context has no effect on the client once ConnectContext has returned.
+func ConnectContext(ctx context.Context, proxyURL, username, password, dbname, sslmode string) (*Client, error) {
 	dsn := buildDSN(proxyURL, username, password, dbname, sslmode)
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
 	config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
-	conn, err := pgx.ConnectConfig(context.Background(), config)
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, DSN: dsn}, nil
+	c := &Client{conn: conn, DSN: dsn, cancelGrace: defaultCancelGrace}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
+	return c, nil
 }
 
 func buildDSN(proxyURL, username, password, dbname, sslmode string) string {
@@ -82,8 +101,18 @@ func buildDSN(proxyURL, username, password, dbname, sslmode string) string {
 		host, port, dbname, sslmode)
 }
 
-// Close closes the underlying connection.
+// Close cancels any running statement and closes the underlying connection.
 func (c *Client) Close() {
+	c.cancel()
+	c.CloseWhenIdle()
+}
+
+// CloseWhenIdle waits for running statements to finish, then closes the
+// underlying connection.
+func (c *Client) CloseWhenIdle() {
+	c.inUse.Lock()
+	defer c.inUse.Unlock()
+	c.cancel()
 	_ = c.conn.Close(context.Background())
 }
 
@@ -178,9 +207,23 @@ func (c *Client) ListSchemas() (*QueryResult, error) {
 
 // Query executes any SQL and returns a QueryResult.
 func (c *Client) Query(sql string) (*QueryResult, error) {
-	rows, err := c.conn.Query(context.Background(), sql)
+	c.inUse.RLock()
+	defer c.inUse.RUnlock()
+	var result *QueryResult
+	err := c.withTimeout(func(ctx context.Context) (err error) {
+		result, err = c.query(ctx, sql)
+		return err
+	})
 	if err != nil {
 		return nil, formatPgError(err)
+	}
+	return result, nil
+}
+
+func (c *Client) query(ctx context.Context, sql string) (*QueryResult, error) {
+	rows, err := c.conn.Query(ctx, sql)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -202,7 +245,7 @@ func (c *Client) Query(sql string) (*QueryResult, error) {
 		result.Rows = append(result.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, formatPgError(err)
+		return nil, err
 	}
 	result.Tag = rows.CommandTag().String()
 	return result, nil
@@ -210,7 +253,13 @@ func (c *Client) Query(sql string) (*QueryResult, error) {
 
 // Exec executes a statement that returns no rows (INSERT/UPDATE/DELETE).
 func (c *Client) Exec(sql string) (string, error) {
-	tag, err := c.conn.Exec(context.Background(), sql)
+	c.inUse.RLock()
+	defer c.inUse.RUnlock()
+	var tag pgconn.CommandTag
+	err := c.withTimeout(func(ctx context.Context) (err error) {
+		tag, err = c.conn.Exec(ctx, sql)
+		return err
+	})
 	if err != nil {
 		return "", formatPgError(err)
 	}
