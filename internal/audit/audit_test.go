@@ -2,6 +2,8 @@ package audit
 
 import (
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,93 +95,77 @@ func TestNewRestoreLogger(t *testing.T) {
 	}
 }
 
-func TestRestoreLoggerLogUpdate(t *testing.T) {
-	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "test0001", "")
+func TestRestoreLoggerStatements(t *testing.T) {
+	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "test0001", t.TempDir())
 	if err != nil {
 		t.Fatalf("NewRestoreLogger: %v", err)
 	}
-	defer os.Remove(rl.Path())
-	defer rl.Close()
+	rl.LogUpdate(`"public"."t"`, "UPDATE t\nSET note = 'x'", []string{"a", "b"}, []string{"note"}, []map[string]string{
+		{"a": "'1'", "b": "'2'", "note": "'it''s\nhere'"},
+		{"a": "'1'", "b": "'3'", "note": "NULL"},
+	})
+	rl.LogDelete(`"public"."t"`, "DELETE FROM t", []string{"a", "note"}, true, []map[string]string{{"a": "'1'", "note": "''"}})
+	rl.LogInsert(`"public"."t"`, "INSERT INTO t …", []string{"a"}, []map[string]string{{"a": "'7'"}, {"a": "'8'"}})
+	rl.LogSkipped("TRUNCATE t", "TRUNCATE is\nnot supported")
+	rl.LogUpdate(`"public"."t"`, "UPDATE t without effect", []string{"a"}, []string{"note"}, nil)
+	rl.Close()
 
-	cols := []string{"id", "name", "email"}
-	rows := []map[string]string{
-		{"id": "1", "name": "Alice", "email": "alice@example.com"},
-		{"id": "2", "name": "Bob", "email": "NULL"},
+	data, err := os.ReadFile(rl.Path())
+	if err != nil {
+		t.Fatal(err)
 	}
-	rl.LogUpdate(`"public"."users"`, "UPDATE public.users SET name='X' WHERE id IN (1,2)", "id", cols, rows)
-
-	data, _ := os.ReadFile(rl.Path())
 	content := string(data)
-	if !strings.Contains(content, "UPDATE") {
-		t.Error("restore file missing UPDATE statement")
+	var stmts []string
+	for _, line := range strings.Split(content, "\n") {
+		if line != "" && !strings.HasPrefix(line, "--") {
+			stmts = append(stmts, line)
+		}
 	}
-	if !strings.Contains(content, "'Alice'") {
-		t.Error("restore file missing original value")
+	want := []string{
+		`UPDATE "public"."t" SET "note" = E'it''s\nhere' WHERE "a" = '1' AND "b" = '2';`,
+		`UPDATE "public"."t" SET "note" = NULL WHERE "a" = '1' AND "b" = '3';`,
+		`INSERT INTO "public"."t" ("a", "note") OVERRIDING SYSTEM VALUE VALUES ('1', '');`,
+		`DELETE FROM "public"."t" WHERE "a" = '7';`,
+		`DELETE FROM "public"."t" WHERE "a" = '8';`,
 	}
-	if !strings.Contains(content, "NULL") {
-		t.Error("restore file missing NULL sentinel")
+	if !slices.Equal(stmts, want) {
+		t.Errorf("statements:\n%s\nwant:\n%s", strings.Join(stmts, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(content, "cannot be undone with this file: TRUNCATE is not supported") {
+		t.Error("the reason for a skipped change is missing")
+	}
+	if strings.Contains(content, "without effect") {
+		t.Error("a statement without effect must not be recorded")
+	}
+	if !strings.Contains(content, rl.UndoCommand()) || !strings.Contains(rl.UndoCommand(), filepath.Base(rl.Path())) {
+		t.Errorf("the header must contain the undo command for this file: %s", rl.UndoCommand())
 	}
 }
 
-func TestRestoreLoggerLogDelete(t *testing.T) {
-	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "test0002", "")
-	if err != nil {
-		t.Fatalf("NewRestoreLogger: %v", err)
+func TestOneLineLiteral(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"NULL", "NULL"},
+		{"'plain'", "'plain'"},
+		{"'a\r\nb'", `E'a\r\nb'`},
+		{` E'c:\\dir'`, `E'c:\\dir'`}, // some servers add a leading space
+		{"E'c:\\\\dir\nx'", `E'c:\\dir\nx'`},
 	}
-	defer os.Remove(rl.Path())
-	defer rl.Close()
-
-	cols := []string{"id", "name"}
-	rows := []map[string]string{{"id": "5", "name": "Carol"}}
-	rl.LogDelete(`"public"."users"`, "DELETE FROM public.users WHERE id=5", cols, rows)
-
-	data, _ := os.ReadFile(rl.Path())
-	content := string(data)
-	if !strings.Contains(content, "INSERT INTO") {
-		t.Error("restore file missing INSERT (inverse of DELETE)")
-	}
-	if !strings.Contains(content, "'Carol'") {
-		t.Error("restore file missing original value")
+	for _, tc := range tests {
+		if got := oneLineLiteral(tc.in); got != tc.want {
+			t.Errorf("oneLineLiteral(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
-func TestRestoreLoggerLogInsert(t *testing.T) {
-	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "test0003", "")
-	if err != nil {
-		t.Fatalf("NewRestoreLogger: %v", err)
+func TestUndoCommand(t *testing.T) {
+	tests := []struct{ goos, path, db, want string }{
+		{"linux", "/home/me/restore_a.sql", "mydb", "tac /home/me/restore_a.sql | grep -v '^--' | psql -d mydb"},
+		{"darwin", "/Users/me/my logs/it's.sql", "my db", `tail -r '/Users/me/my logs/it'\''s.sql' | grep -v '^--' | psql -d 'my db'`},
 	}
-	defer os.Remove(rl.Path())
-	defer rl.Close()
-
-	rl.LogInsert(`"public"."users"`, "id", "42", "INSERT INTO public.users (name) VALUES ('Dave')")
-
-	data, _ := os.ReadFile(rl.Path())
-	content := string(data)
-	if !strings.Contains(content, "DELETE FROM") {
-		t.Error("restore file missing DELETE (inverse of INSERT)")
-	}
-	if !strings.Contains(content, "'42'") {
-		t.Error("restore file missing PK value")
-	}
-}
-
-func TestRestoreLoggerLogSkipped(t *testing.T) {
-	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "test0004", "")
-	if err != nil {
-		t.Fatalf("NewRestoreLogger: %v", err)
-	}
-	defer os.Remove(rl.Path())
-	defer rl.Close()
-
-	rl.LogSkipped("UPDATE public.users SET x=1", 5000)
-
-	data, _ := os.ReadFile(rl.Path())
-	content := string(data)
-	if !strings.Contains(content, "WARNING") {
-		t.Error("restore file missing WARNING for skipped capture")
-	}
-	if !strings.Contains(content, "5000") {
-		t.Error("restore file missing row count")
+	for _, tc := range tests {
+		if got := undoCommand(tc.goos, tc.path, tc.db); got != tc.want {
+			t.Errorf("got  %s\nwant %s", got, tc.want)
+		}
 	}
 }
 
@@ -224,48 +210,10 @@ func TestLoggerConcurrentWrites(t *testing.T) {
 	}
 }
 
-func TestIdentAndLit(t *testing.T) {
-	tests := []struct {
-		fn   func(string) string
-		in   string
-		want string
-	}{
-		// ident
-		{ident, "simple", `"simple"`},
-		{ident, `has"quote`, `"has""quote"`},
-		// lit — basic
-		{lit, "value", `'value'`},
-		{lit, "it's", `'it''s'`},
-		{lit, "NULL", "NULL"},
-		{lit, "null", "NULL"},
-		// lit — JSONB object
-		{lit, `{"key": "val"}`, `'{"key": "val"}'::jsonb`},
-		{lit, `{"a":1,"b":2}`, `'{"a":1,"b":2}'::jsonb`},
-		// lit — JSONB array
-		{lit, `[1, 2, 3]`, `'[1, 2, 3]'::jsonb`},
-		{lit, `["x","y"]`, `'["x","y"]'::jsonb`},
-		// lit — PostgreSQL array (no ::jsonb cast, plain string)
-		{lit, `{1,2,3}`, `'{1,2,3}'`},
-		{lit, `{alpha,beta}`, `'{alpha,beta}'`},
-		// lit — Go time.Time whole-second format
-		{lit, "2026-04-01 09:13:10 +0000 UTC", "'2026-04-01 09:13:10+00:00'::timestamptz"},
-		// lit — Go time.Time with sub-second
-		{lit, "2026-04-01 09:13:10.123456 +0000 UTC", "'2026-04-01 09:13:10.123456+00:00'::timestamptz"},
-		// lit — plain string that resembles a date but isn't a Go timestamp
-		{lit, "2026-04-01", `'2026-04-01'`},
-	}
-	for _, tc := range tests {
-		if got := tc.fn(tc.in); got != tc.want {
-			t.Errorf("lit/ident(%q)\n  got  %q\n  want %q", tc.in, got, tc.want)
+func TestIdent(t *testing.T) {
+	for in, want := range map[string]string{"simple": `"simple"`, `has"quote`: `"has""quote"`} {
+		if got := ident(in); got != want {
+			t.Errorf("ident(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestWhereByPK(t *testing.T) {
-	if got := whereByPK("id", "42"); got != `"id" = '42'` {
-		t.Errorf("got %q", got)
-	}
-	if got := whereByPK("id", "NULL"); got != `"id" IS NULL` {
-		t.Errorf("got %q", got)
 	}
 }

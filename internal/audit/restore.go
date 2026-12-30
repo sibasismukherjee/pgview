@@ -4,18 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
-
-// OrigField holds a column name and its original database value.
-// Val == "NULL" (case-insensitive) is the sentinel for SQL NULL.
-type OrigField struct {
-	Col string
-	Val string
-}
 
 // RestoreLogger writes the inverse DML for every write operation so that
 // running the file (in reverse) restores the database to its pre-session state.
@@ -25,6 +18,7 @@ type RestoreLogger struct {
 	f         *os.File
 	sessionID string
 	path      string
+	undo      string // see UndoCommand
 	seq       int
 }
 
@@ -50,6 +44,7 @@ func NewRestoreLogger(dbName, user, host, sessionID, dir string) (*RestoreLogger
 		return nil, err
 	}
 
+	undo := undoCommand(runtime.GOOS, path, dbName)
 	_, _ = fmt.Fprintf(f,
 		"-- pgview restore log\n"+
 			"-- Session  : %s\n"+
@@ -58,117 +53,75 @@ func NewRestoreLogger(dbName, user, host, sessionID, dir string) (*RestoreLogger
 			"-- Generated: %s UTC\n"+
 			"--\n"+
 			"-- IMPORTANT: Execute statements in REVERSE ORDER to undo all changes:\n"+
-			"--   psql -d %s -f <(tac restore_*.sql | grep -v '^--')\n"+
+			"--   %s\n"+
 			"-- Or open this file in the pgview SQL editor and run from bottom to top.\n"+
 			"--\n",
-		sessionID, dbName, host, user, now.Format("2006-01-02 15:04:05"), dbName,
+		sessionID, dbName, host, user, now.Format("2006-01-02 15:04:05"), undo,
 	)
 	_ = f.Sync()
-	return &RestoreLogger{f: f, sessionID: sessionID, path: path}, nil
+	return &RestoreLogger{f: f, sessionID: sessionID, path: path, undo: undo}, nil
 }
 
 // Path returns the absolute path of the restore SQL file.
 func (r *RestoreLogger) Path() string { return r.path }
 
-// LogRowEditorSave writes the inverse UPDATE for a row-editor Ctrl+S save.
-// origFields contains only the modified columns with their values before editing.
-func (r *RestoreLogger) LogRowEditorSave(fqTable, pkCol, pkVal, origSQL string, origFields []OrigField) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
+// UndoCommand returns the shell command that undoes the session.
+func (r *RestoreLogger) UndoCommand() string { return r.undo }
 
-	setClauses := make([]string, len(origFields))
-	for i, f := range origFields {
-		setClauses[i] = ident(f.Col) + " = " + lit(f.Val)
-	}
-	restore := fmt.Sprintf("UPDATE %s SET %s WHERE %s;",
-		fqTable,
-		strings.Join(setClauses, ", "),
-		whereByPK(pkCol, pkVal),
-	)
-	r.write(r.seq, origSQL, "1 row (row editor — original values in memory)", restore)
-}
+// In the methods below, rows maps column names to SQL literals. Every restore
+// statement is written on one line, so that reversing the lines of the file
+// reverses the statements.
 
-// LogUpdate writes inverse UPDATEs from rows pre-fetched before a SQL editor UPDATE.
-// pkCol is the primary-key column used to pin each restore to the right row.
-func (r *RestoreLogger) LogUpdate(fqTable, origSQL, pkCol string, cols []string, capturedRows []map[string]string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(capturedRows) == 0 {
-		return
-	}
-	r.seq++
-
-	var restores []string
-	for _, row := range capturedRows {
-		var sets []string
-		for _, col := range cols {
-			if col == pkCol {
-				continue
-			}
-			sets = append(sets, ident(col)+" = "+lit(row[col]))
+// LogUpdate writes an inverse UPDATE of cols for each original row.
+func (r *RestoreLogger) LogUpdate(fqTable, origSQL string, pk, cols []string, rows []map[string]string) {
+	stmts := make([]string, len(rows))
+	for i, row := range rows {
+		sets := make([]string, len(cols))
+		for j, c := range cols {
+			sets[j] = ident(c) + " = " + oneLineLiteral(row[c])
 		}
-		restores = append(restores,
-			fmt.Sprintf("UPDATE %s SET %s WHERE %s;", fqTable, strings.Join(sets, ", "), whereByPK(pkCol, row[pkCol])))
+		stmts[i] = fmt.Sprintf("UPDATE %s SET %s WHERE %s;", fqTable, strings.Join(sets, ", "), whereKey(pk, row))
 	}
-	r.write(r.seq, origSQL,
-		fmt.Sprintf("%d row(s) pre-fetched before execution", len(capturedRows)),
-		strings.Join(restores, "\n"))
+	r.write(origSQL, fmt.Sprintf("%d original row(s)", len(rows)), stmts)
 }
 
-// LogDelete writes inverse INSERTs for rows pre-fetched before a SQL editor DELETE.
-func (r *RestoreLogger) LogDelete(fqTable, origSQL string, cols []string, capturedRows []map[string]string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(capturedRows) == 0 {
-		return
-	}
-	r.seq++
-
-	quotedCols := make([]string, len(cols))
+// LogDelete writes an INSERT for each deleted row. overriding is needed for a
+// GENERATED ALWAYS identity column.
+func (r *RestoreLogger) LogDelete(fqTable, origSQL string, cols []string, overriding bool, rows []map[string]string) {
+	idents := make([]string, len(cols))
 	for i, c := range cols {
-		quotedCols[i] = ident(c)
+		idents[i] = ident(c)
 	}
-	colList := strings.Join(quotedCols, ", ")
-
-	var restores []string
-	for _, row := range capturedRows {
+	clause := ""
+	if overriding {
+		clause = " OVERRIDING SYSTEM VALUE"
+	}
+	stmts := make([]string, len(rows))
+	for i, row := range rows {
 		vals := make([]string, len(cols))
-		for i, c := range cols {
-			vals[i] = lit(row[c])
+		for j, c := range cols {
+			vals[j] = oneLineLiteral(row[c])
 		}
-		restores = append(restores,
-			fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);", fqTable, colList, strings.Join(vals, ", ")))
+		stmts[i] = fmt.Sprintf("INSERT INTO %s (%s)%s VALUES (%s);",
+			fqTable, strings.Join(idents, ", "), clause, strings.Join(vals, ", "))
 	}
-	r.write(r.seq, origSQL,
-		fmt.Sprintf("%d row(s) pre-fetched before execution", len(capturedRows)),
-		strings.Join(restores, "\n"))
+	r.write(origSQL, fmt.Sprintf("%d original row(s)", len(rows)), stmts)
 }
 
-// LogInsert writes a DELETE keyed on the PK returned by a RETURNING clause.
-func (r *RestoreLogger) LogInsert(fqTable, pkCol, pkVal, origSQL string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-
-	restore := fmt.Sprintf("DELETE FROM %s WHERE %s;", fqTable, whereByPK(pkCol, pkVal))
-	r.write(r.seq, origSQL,
-		fmt.Sprintf("inserted PK captured via RETURNING → %s = %s", pkCol, pkVal),
-		restore)
+// LogInsert writes a DELETE for each inserted row, given its primary key.
+func (r *RestoreLogger) LogInsert(fqTable, origSQL string, pk []string, rows []map[string]string) {
+	stmts := make([]string, len(rows))
+	for i, row := range rows {
+		stmts[i] = fmt.Sprintf("DELETE FROM %s WHERE %s;", fqTable, whereKey(pk, row))
+	}
+	r.write(origSQL, fmt.Sprintf("primary key of %d inserted row(s)", len(rows)), stmts)
 }
 
-// LogSkipped records that pre-capture was skipped because the estimated row
-// count exceeded the safety threshold. The human must roll back manually.
-func (r *RestoreLogger) LogSkipped(origSQL string, estimatedRows int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-
-	warning := fmt.Sprintf(
-		"-- WARNING: pre-capture skipped (estimated %d rows exceeds threshold).\n"+
-			"-- Manual rollback required for:\n-- %s",
-		estimatedRows, strings.ReplaceAll(origSQL, "\n", "\n-- "))
-	r.write(r.seq, origSQL, fmt.Sprintf("skipped — %d estimated rows > 1000", estimatedRows), warning)
+// LogSkipped records a change that the restore file cannot undo, and why.
+func (r *RestoreLogger) LogSkipped(origSQL, reason string) {
+	r.write(origSQL, "nothing", []string{
+		"-- WARNING: this change cannot be undone with this file: " + oneLine(reason),
+	})
 }
 
 // Close flushes and closes the restore file.
@@ -181,66 +134,67 @@ func (r *RestoreLogger) Close() {
 
 // ── private helpers ───────────────────────────────────────────────────────────
 
-func (r *RestoreLogger) write(seq int, origSQL, captured, restore string) {
-	now := time.Now().UTC()
-	block := fmt.Sprintf(
+// write appends one block. Nothing is written for a statement without effect.
+func (r *RestoreLogger) write(origSQL, captured string, stmts []string) {
+	if len(stmts) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	_, _ = fmt.Fprintf(r.f,
 		"-- ── [%s] stmt #%d ─────────────────────────────────────────────────────────\n"+
 			"-- Original : %s\n"+
 			"-- Captured : %s\n"+
 			"%s\n\n",
-		now.Format("15:04:05"), seq,
-		strings.ReplaceAll(origSQL, "\n", " "),
-		captured,
-		restore,
-	)
-	_, _ = fmt.Fprint(r.f, block)
+		time.Now().UTC().Format("15:04:05"), r.seq, oneLine(origSQL), captured, strings.Join(stmts, "\n"))
 	_ = r.f.Sync()
+}
+
+func oneLine(s string) string {
+	return strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+}
+
+// oneLineLiteral rewrites a literal from quote_nullable() that contains line
+// breaks as an escape string: 'a⏎b' becomes E'a\nb'.
+func oneLineLiteral(lit string) string {
+	lit = strings.TrimSpace(lit)
+	if !strings.ContainsAny(lit, "\r\n") {
+		return lit
+	}
+	// Without the E prefix, the literal contains no backslashes.
+	if !strings.HasPrefix(lit, "E") {
+		lit = "E" + lit
+	}
+	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(lit)
+}
+
+// undoCommand reverses the lines of the restore file at path into psql.
+func undoCommand(goos, path, dbName string) string {
+	reverse := "tac"
+	if goos == "darwin" {
+		reverse = "tail -r" // macOS has no tac
+	}
+	return fmt.Sprintf("%s %s | grep -v '^--' | psql -d %s", reverse, shellQuote(path), shellQuote(dbName))
+}
+
+func shellQuote(s string) string {
+	if s != "" && !strings.ContainsFunc(s, func(c rune) bool {
+		return !strings.ContainsRune("/._-+:@%", c) && (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z')
+	}) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // ident double-quotes an identifier, escaping embedded double-quotes.
 func ident(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
-// reGoTimestamp matches Go's time.Time.String() output, e.g.
-// "2026-04-01 09:13:10 +0000 UTC" or "2026-04-01 09:13:10.123456 +0000 UTC".
-var reGoTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? [+-]\d{4} \S+$`)
-
-// lit single-quotes a literal with appropriate type casts where needed.
-// NULL sentinel → unquoted NULL.
-// JSON objects/arrays → '...'::jsonb.
-// Go time.Time format → reformatted as '...'::timestamptz.
-// Everything else → single-quoted string (PostgreSQL coerces from literals).
-func lit(s string) string {
-	if strings.EqualFold(s, "NULL") {
-		return "NULL"
+// whereKey builds the condition that finds a row by its primary key.
+func whereKey(pk []string, row map[string]string) string {
+	conds := make([]string, len(pk))
+	for i, c := range pk {
+		conds[i] = ident(c) + " = " + oneLineLiteral(row[c])
 	}
-	q := "'" + strings.ReplaceAll(s, "'", "''") + "'"
-
-	// JSONB: starts with { and has a key: pattern, or starts with [
-	if strings.HasPrefix(s, "[") ||
-		(strings.HasPrefix(s, "{") && strings.Contains(s, `":`)) {
-		return q + "::jsonb"
-	}
-
-	// Go time.Time string → reformat as PostgreSQL timestamptz literal.
-	if reGoTimestamp.MatchString(s) {
-		// Try sub-second format first, then whole-second.
-		for _, layout := range []string{
-			"2006-01-02 15:04:05.999999999 -0700 MST",
-			"2006-01-02 15:04:05 -0700 MST",
-		} {
-			if t, err := time.Parse(layout, s); err == nil {
-				return "'" + t.UTC().Format("2006-01-02 15:04:05.999999-07:00") + "'::timestamptz"
-			}
-		}
-	}
-
-	return q
-}
-
-// whereByPK builds a single-column WHERE predicate.
-func whereByPK(col, val string) string {
-	if strings.EqualFold(val, "NULL") {
-		return ident(col) + " IS NULL"
-	}
-	return ident(col) + " = " + lit(val)
+	return strings.Join(conds, " AND ")
 }

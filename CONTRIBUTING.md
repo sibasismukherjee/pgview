@@ -234,6 +234,8 @@ pgview/
 │       ├── completion.go    Tab-completion engine for the SQL editor
 │       ├── descview.go      Column describe page
 │       ├── sqlview.go       SQL editor with history panel
+│       ├── restore.go       Audited writes and their restore SQL
+│       ├── sqlparse.go      SQL tokenizer for restore SQL
 │       ├── filter_test.go
 │       ├── context_test.go
 │       ├── completion_test.go

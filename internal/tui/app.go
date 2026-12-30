@@ -90,6 +90,7 @@ type App struct {
 // auditSummary describes one finished audit session.
 type auditSummary struct {
 	auditPath, restorePath string
+	undoCommand            string
 	dmlCount               int
 }
 
@@ -106,7 +107,7 @@ func Run(client *db.Client, version string, cfg Config, auditEnabled bool) {
 	// Close audit/restore loggers on exit, then print a summary per session.
 	app.finishAudit()
 	for _, s := range app.auditSummaries {
-		printAuditSummary(s.auditPath, s.restorePath, s.dmlCount)
+		printAuditSummary(s)
 	}
 	if app.client != nil {
 		app.client.Close()
@@ -178,7 +179,7 @@ func (app *App) useClient(client *db.Client, dbName, dbUser string) {
 // printAuditSummary writes a formatted exit banner to stdout after the TUI
 // releases the terminal. ANSI colours are used directly; tview is no longer
 // running at this point so the terminal is back in normal mode.
-func printAuditSummary(auditPath, restorePath string, dmlCount int) {
+func printAuditSummary(s auditSummary) {
 	const (
 		reset  = "\033[0m"
 		bold   = "\033[1m"
@@ -190,17 +191,17 @@ func printAuditSummary(auditPath, restorePath string, dmlCount int) {
 	)
 
 	dmlColor := green
-	if dmlCount > 0 {
+	if s.dmlCount > 0 {
 		dmlColor = yellow
 	}
 
 	fmt.Printf("\n%s%s● pgview — audit session saved%s\n", bold, yellow, reset)
-	fmt.Printf("  %s%d DML statement(s) logged%s\n", dmlColor, dmlCount, reset)
-	fmt.Printf("\n  %sAudit log%s\n  %s%s%s\n", dim, reset, cyan, auditPath, reset)
-	if restorePath != "" {
-		fmt.Printf("\n  %sRestore SQL%s\n  %s%s%s\n", dim, reset, cyan, restorePath, reset)
+	fmt.Printf("  %s%d DML statement(s) logged%s\n", dmlColor, s.dmlCount, reset)
+	fmt.Printf("\n  %sAudit log%s\n  %s%s%s\n", dim, reset, cyan, s.auditPath, reset)
+	if s.restorePath != "" {
+		fmt.Printf("\n  %sRestore SQL%s\n  %s%s%s\n", dim, reset, cyan, s.restorePath, reset)
 		fmt.Printf("\n  %sTo undo all changes (run in reverse):%s\n", dim, reset)
-		fmt.Printf("  %stac %s | grep -v '^--' | psql%s\n\n", dim, restorePath, reset)
+		fmt.Printf("  %s%s%s\n\n", dim, s.undoCommand, reset)
 	} else {
 		fmt.Println()
 	}
@@ -561,6 +562,7 @@ func (app *App) finishAudit() {
 	if app.restoreLogger != nil {
 		app.restoreLogger.Close()
 		s.restorePath = app.restoreLogger.Path()
+		s.undoCommand = app.restoreLogger.UndoCommand()
 	}
 	app.auditLogger.Close(s.restorePath)
 	app.auditSummaries = append(app.auditSummaries, s)
