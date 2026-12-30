@@ -15,6 +15,9 @@ import (
 // maxCapturedRows limits how many original rows are read before a write.
 const maxCapturedRows = 1000
 
+// anyRows disables the row count check of execAudited.
+const anyRows = -1
+
 // restorePlan says how to undo one INSERT, UPDATE, or DELETE.
 type restorePlan struct {
 	kind    string
@@ -168,9 +171,11 @@ func rowMap(cols, vals []string) map[string]string {
 // execAudited runs query and, in audit mode, logs it and records how to undo
 // it. kind is "UPDATE", "DELETE", "INSERT", "TRUNCATE", or "" for the rest.
 // notUndoable says why a successful change is missing from the restore file.
-func (app *App) execAudited(query, kind string) (result *db.QueryResult, notUndoable string, err error) {
+// An UPDATE that does not change exactly wantRows rows is rolled back, unless
+// wantRows is anyRows.
+func (app *App) execAudited(query, kind string, wantRows int) (result *db.QueryResult, notUndoable string, err error) {
 	if !app.auditMode || app.auditLogger == nil || app.restoreLogger == nil {
-		result, err = app.client.Query(query)
+		_, result, _, err = app.captureAndRun(nil, query, wantRows)
 		return result, "", err
 	}
 
@@ -186,13 +191,13 @@ func (app *App) execAudited(query, kind string) (result *db.QueryResult, notUndo
 	start := time.Now()
 	switch {
 	case kind == "" || planErr != nil:
-		result, err = app.client.Query(query)
+		_, result, start, err = app.captureAndRun(nil, query, wantRows)
 	case kind == "INSERT":
 		if result, err = app.client.Query(plan.insertSQL(query)); err == nil {
 			rows = plan.takeKeys(result)
 		}
 	default:
-		rows, result, start, err = app.captureAndRun(plan, query)
+		rows, result, start, err = app.captureAndRun(plan, query, wantRows)
 		if len(rows) > maxCapturedRows {
 			planErr = fmt.Errorf("it affects more than %d rows", maxCapturedRows)
 		}
@@ -228,24 +233,30 @@ func (app *App) execAudited(query, kind string) (result *db.QueryResult, notUndo
 	return result, "", nil
 }
 
-// captureAndRun reads the original rows and runs the write in one transaction.
+// captureAndRun reads the original rows, runs the write, and checks the number
+// of changed rows, all in one transaction. plan is nil when there is nothing to
+// read; without a row count to check either, query runs on its own.
 // started is when the write itself began.
-func (app *App) captureAndRun(plan *restorePlan, query string) (rows []map[string]string, result *db.QueryResult, started time.Time, err error) {
+func (app *App) captureAndRun(plan *restorePlan, query string, wantRows int) (rows []map[string]string, result *db.QueryResult, started time.Time, err error) {
 	started = time.Now()
+	if plan == nil && wantRows == anyRows {
+		result, err = app.client.Query(query)
+		return nil, result, started, err
+	}
 	if _, err = app.client.Query("BEGIN"); err != nil {
 		return nil, nil, started, err
 	}
-	captured, err := app.client.Query(plan.captureSQL())
-	if err != nil {
-		// The failed SELECT has aborted the transaction, so the write cannot run.
-		err = fmt.Errorf("%s not run, reading the original rows for the restore file failed: %w", plan.kind, err)
-	} else {
-		cols := plan.captureColumns()
-		for _, row := range captured.Rows {
-			rows = append(rows, rowMap(cols, row))
-		}
+	if plan != nil {
+		rows, err = app.captureRows(plan)
+	}
+	if err == nil {
 		started = time.Now()
 		result, err = app.client.Query(query)
+	}
+	if err == nil && wantRows != anyRows {
+		if n := affectedRows(result.Tag); n != wantRows {
+			err = fmt.Errorf("rolled back, it would change %d rows instead of %d", n, wantRows)
+		}
 	}
 	if err != nil {
 		_, _ = app.client.Query("ROLLBACK")
@@ -255,6 +266,20 @@ func (app *App) captureAndRun(plan *restorePlan, query string) (rows []map[strin
 		return nil, nil, started, err
 	}
 	return rows, result, started, nil
+}
+
+func (app *App) captureRows(plan *restorePlan) ([]map[string]string, error) {
+	captured, err := app.client.Query(plan.captureSQL())
+	if err != nil {
+		// The failed SELECT has aborted the transaction, so the write cannot run.
+		return nil, fmt.Errorf("%s not run, reading the original rows for the restore file failed: %w", plan.kind, err)
+	}
+	cols := plan.captureColumns()
+	rows := make([]map[string]string, len(captured.Rows))
+	for i, row := range captured.Rows {
+		rows[i] = rowMap(cols, row)
+	}
+	return rows, nil
 }
 
 func auditType(kind string) audit.StmtType {

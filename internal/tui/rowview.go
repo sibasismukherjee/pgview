@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -37,7 +39,7 @@ func (app *App) showRowView() {
 	fields := make([]rowField, 0, colCount)
 	for col := 0; col < colCount; col++ {
 		var colName string
-		if col < len(app.tableColumns) {
+		if app.dataIsTable && col < len(app.tableColumns) {
 			colName = app.tableColumns[col].Name
 		} else {
 			colName = strings.TrimSpace(app.dataWidget.GetCell(0, col).Text)
@@ -53,7 +55,7 @@ func (app *App) showRowView() {
 			val = strings.TrimSpace(cell.Text)
 		}
 		var oid uint32
-		if col < len(app.tableColumns) {
+		if app.dataIsTable && col < len(app.tableColumns) {
 			oid = app.tableColumns[col].OID
 		}
 		fields = append(fields, rowField{col: colName, origVal: val, newVal: val, oid: oid})
@@ -112,7 +114,7 @@ func (app *App) showRowView() {
 				case f.newVal == "":
 					displayVal = "''"
 				default:
-					displayVal = f.newVal
+					displayVal = tview.Escape(f.newVal)
 				}
 				valCell = tview.NewTableCell(" " + displayVal + "  [#6a6a6a](edited)[-]").
 					SetTextColor(colOK).
@@ -141,26 +143,26 @@ func (app *App) showRowView() {
 	frame.SetBorderColor(colBorder)
 
 	// ── PK lookup ─────────────────────────────────────────────────────────
-	// Uses the original PK value in the WHERE clause so edits to the PK
-	// column itself are still routed to the correct row.
-	getPK := func() (pkCol, pkVal string) {
-		parts := strings.SplitN(app.curTable, ".", 2)
-		if len(parts) == 2 && app.client != nil {
-			_, pkCols, _ := app.client.TableInfo(parts[0], parts[1])
-			if pkCols != "" {
-				name := strings.TrimSpace(strings.SplitN(pkCols, ",", 2)[0])
-				for _, f := range fields {
-					if strings.EqualFold(f.col, name) {
-						return f.col, f.origVal
-					}
-				}
-			}
+	schema, table := splitTable(app.curTable)
+	var pk []string // looked up on the first edit
+
+	// checkEditable reports why the row cannot be edited, or nil.
+	checkEditable := func() error {
+		if !app.dataIsTable {
+			return errors.New("SQL results are read-only: open the table to edit a row")
 		}
-		// Fallback: first column
-		if len(fields) > 0 {
-			return fields[0].col, fields[0].origVal
+		if len(pk) > 0 {
+			return nil
 		}
-		return "", ""
+		cols, err := app.client.PrimaryKey(schema, table)
+		if err != nil {
+			return fmt.Errorf("reading the primary key failed: %w", err)
+		}
+		if len(cols) == 0 {
+			return fmt.Errorf("%s has no primary key: use the SQL editor to change it", table)
+		}
+		pk = cols
+		return nil
 	}
 
 	// ── Mount and focus ───────────────────────────────────────────────────
@@ -187,6 +189,10 @@ func (app *App) showRowView() {
 			if idx < 0 || idx >= len(fields) {
 				return nil
 			}
+			if err := checkEditable(); err != nil {
+				app.setFooter(fmt.Sprintf("[#f44747]%s[-]", tview.Escape(err.Error())))
+				return nil
+			}
 			f := &fields[idx]
 			app.showCmdBar(
 				fmt.Sprintf("[::b]%s[::-]", f.col),
@@ -208,53 +214,22 @@ func (app *App) showRowView() {
 			return nil
 
 		case event.Key() == tcell.KeyCtrlS:
-			var toSave []rowField
-			for _, f := range fields {
-				if f.modified {
-					toSave = append(toSave, f)
-				}
-			}
-			if len(toSave) == 0 {
+			if editCount() == 0 {
 				app.setFooter("[#6a6a6a]No changes to save[-]")
 				return nil
 			}
-			pkCol, pkVal := getPK()
-			if pkCol == "" {
-				app.setFooter("[#f44747]Cannot determine primary key — save aborted[-]")
+			sql, err := buildRowUpdate(schema, table, fields, pk)
+			if err != nil {
+				app.setFooter(fmt.Sprintf("[#f44747]Not saved: %s[-]", tview.Escape(err.Error())))
 				return nil
 			}
-
-			setClauses := make([]string, len(toSave))
-			for i, f := range toSave {
-				if strings.EqualFold(f.newVal, "NULL") {
-					setClauses[i] = pgIdent(f.col) + " = NULL"
-				} else {
-					setClauses[i] = pgIdent(f.col) + " = " + pgQuoteLiteral(f.newVal)
-				}
-			}
-
-			parts := strings.SplitN(app.curTable, ".", 2)
-			fqTable := pgIdent(parts[0]) + "." + pgIdent(parts[1])
-
-			var whereClause string
-			if strings.EqualFold(pkVal, "NULL") {
-				whereClause = pgIdent(pkCol) + " IS NULL"
-			} else {
-				whereClause = pgIdent(pkCol) + " = " + pgQuoteLiteral(pkVal)
-			}
-
-			sql := fmt.Sprintf("UPDATE %s SET %s WHERE %s",
-				fqTable,
-				strings.Join(setClauses, ", "),
-				whereClause,
-			)
 
 			app.setFooter("[#4ec9b0]Saving…[-]")
 			app.tv.ForceDraw()
 
-			result, notUndoable, err := app.execAudited(sql, "UPDATE")
+			result, notUndoable, err := app.execAudited(sql, "UPDATE", 1)
 			if err != nil {
-				app.setFooter(fmt.Sprintf("[#f44747]Error: %v[-]", err))
+				app.setFooter(fmt.Sprintf("[#f44747]Not saved: %s[-]", tview.Escape(err.Error())))
 				app.setLastDML("UPDATE", sql, "", err)
 				return nil
 			}
@@ -290,6 +265,36 @@ func (app *App) showRowView() {
 		}
 		return event
 	})
+}
+
+// buildRowUpdate returns the UPDATE that saves the modified fields of one row.
+// The row is found by the original values of the whole primary key, so that
+// edits to the key itself are saved to the correct row.
+func buildRowUpdate(schema, table string, fields []rowField, pk []string) (string, error) {
+	var sets []string
+	for _, f := range fields {
+		if !f.modified {
+			continue
+		}
+		val := "NULL"
+		if !strings.EqualFold(f.newVal, "NULL") {
+			val = pgQuoteLiteral(f.newVal)
+		}
+		sets = append(sets, pgIdent(f.col)+" = "+val)
+	}
+	if len(pk) == 0 {
+		return "", errors.New("the table has no primary key")
+	}
+	conds := make([]string, len(pk))
+	for i, col := range pk {
+		at := slices.IndexFunc(fields, func(f rowField) bool { return f.col == col })
+		if at < 0 {
+			return "", fmt.Errorf("primary key column %s is missing", col)
+		}
+		conds[i] = pgIdent(col) + " = " + pgQuoteLiteral(fields[at].origVal) // never NULL
+	}
+	return fmt.Sprintf("UPDATE %s.%s SET %s WHERE %s", pgIdent(schema), pgIdent(table),
+		strings.Join(sets, ", "), strings.Join(conds, " AND ")), nil
 }
 
 // pgQuoteLiteral safely single-quotes a string value for embedding in SQL.

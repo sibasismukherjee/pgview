@@ -448,7 +448,7 @@ func (app *App) doRunSQL(query, kind string) {
 	app.setFooter("[#4ec9b0]Running…[-]")
 	app.tv.ForceDraw()
 
-	result, notUndoable, err := app.execAudited(query, kind)
+	result, notUndoable, err := app.execAudited(query, kind, anyRows)
 	app.showSQLResult(result, err)
 
 	// Persist DML summary in the lastDMLBar for all views.
@@ -509,6 +509,7 @@ func sqlBarHeight(sql string) int {
 // showSQLResult renders query output in the data widget.
 func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	app.ensureDataPage()
+	app.dataIsTable = false
 
 	t := app.dataWidget
 	t.Clear()

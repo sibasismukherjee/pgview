@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Client wraps a pgx connection.
@@ -195,6 +196,27 @@ func (c *Client) TableInfo(schema, table string) (estRows int64, pkCols string, 
 	return
 }
 
+// PrimaryKey returns the primary key columns of a table, or none.
+func (c *Client) PrimaryKey(schema, table string) ([]string, error) {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	r, err := c.Query(fmt.Sprintf(`
+		SELECT a.attname
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+		WHERE i.indisprimary AND n.nspname = %s AND c.relname = %s
+		ORDER BY a.attnum`, quote(schema), quote(table)))
+	if err != nil {
+		return nil, err
+	}
+	cols := make([]string, len(r.Rows))
+	for i, row := range r.Rows {
+		cols[i] = row[0]
+	}
+	return cols, nil
+}
+
 // ListSchemas returns all non-system schemas.
 func (c *Client) ListSchemas() (*QueryResult, error) {
 	return c.Query(`
@@ -234,13 +256,10 @@ func (c *Client) query(ctx context.Context, sql string) (*QueryResult, error) {
 	}
 
 	for rows.Next() {
-		vals, err := rows.Values()
-		if err != nil {
-			return nil, err
-		}
-		row := make([]string, len(vals))
-		for i, v := range vals {
-			row[i] = formatValue(v)
+		raw := rows.RawValues()
+		row := make([]string, len(raw))
+		for i, v := range raw {
+			row[i] = displayValue(v, result.ColumnOIDs[i])
 		}
 		result.Rows = append(result.Rows, row)
 	}
@@ -280,31 +299,17 @@ func formatPgError(err error) error {
 	return err
 }
 
-// formatValue converts a pgx row value to a display string without mangling
-// binary types. Notably [16]byte (UUID) and []byte (bytea) are rendered as
-// their standard text representations rather than Go's default %v output.
-func formatValue(v interface{}) string {
-	if v == nil {
+// displayValue returns a value as PostgreSQL formats it. The simple protocol
+// sends every value as text, so no type needs decoding.
+func displayValue(raw []byte, oid uint32) string {
+	if raw == nil {
 		return "NULL"
 	}
-	switch val := v.(type) {
-	case [16]byte:
-		// UUID — format as xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-		return fmt.Sprintf("%x-%x-%x-%x-%x",
-			val[0:4], val[4:6], val[6:8], val[8:10], val[10:16])
-	case []byte:
-		// bytea — render as \x<hex> (PostgreSQL hex escape format)
-		return fmt.Sprintf(`\x%x`, val)
-	case []any:
-		// PostgreSQL array — pgx returns []any for array OIDs in simple protocol.
-		// fmt.Sprintf("%v", []any{"tag"}) = "[tag]" which tview interprets as a
-		// colour tag and renders blank. Format as {elem1,elem2} instead.
-		parts := make([]string, len(val))
-		for i, elem := range val {
-			parts[i] = formatValue(elem)
+	if oid == pgtype.BoolOID {
+		if string(raw) == "t" {
+			return "true"
 		}
-		return "{" + strings.Join(parts, ",") + "}"
-	default:
-		return fmt.Sprintf("%v", val)
+		return "false"
 	}
+	return string(raw)
 }

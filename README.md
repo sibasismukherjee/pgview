@@ -71,7 +71,7 @@ A backfill ran with the wrong `WHERE` clause. You need to:
 
 1. Find the affected rows — filter DSL: `col=bad_value`
 2. Open the row viewer (`f`) and edit the field in-place
-3. Save with `Ctrl+S` — pgview builds `UPDATE … WHERE pk = …` using the original PK, so edits to the PK itself route correctly
+3. Save with `Ctrl+S` — pgview builds `UPDATE … WHERE pk = …` using the whole original PK, and saves only if exactly one row changes. The table needs a primary key
 4. Copy a cell value to clipboard (`y`) to paste into your incident ticket
 
 With audit mode on, the full before/after is logged. With DML confirmation enabled, large updates require explicit approval.

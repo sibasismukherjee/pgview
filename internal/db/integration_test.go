@@ -474,3 +474,37 @@ func TestIntegration_Query_CommandTag(t *testing.T) {
 		t.Error("Query() Tag is empty; expected a command tag like SELECT 1")
 	}
 }
+
+// Values must look as in psql, whatever their type.
+func TestIntegration_Query_ValueFormat(t *testing.T) {
+	for expr, want := range map[string]string{
+		"1.50::numeric":                      "1.50",
+		"ARRAY[1.5, NULL]":                   "{1.5,NULL}",
+		`'{"a": [1, null]}'::jsonb`:          `{"a": [1, null]}`,
+		`'[true]'::json`:                     "[true]",
+		"'12:30'::time":                      "12:30:00",
+		"'1 day 2 hours'::interval":          "1 day 02:00:00",
+		"'2026-01-02'::date":                 "2026-01-02",
+		"'2026-01-02 03:04:05.6'::timestamp": "2026-01-02 03:04:05.6",
+		"'infinity'::timestamp":              "infinity",
+		"'[1,5)'::int4range":                 "[1,5)",
+		"'(1,2)'::point":                     "(1,2)",
+		"B'101'":                             "101",
+		`'a'::"char"`:                        "a",
+		`'\x00ff'::bytea`:                    `\x00ff`,
+		"'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+		`ARRAY['x', 'y z']`:                            `{x,"y z"}`,
+		"0.1::float8":                                  "0.1",
+		"true":                                         "true",
+		"1 > 2":                                        "false",
+		"NULL::numeric":                                "NULL",
+		"''::text":                                     "",
+	} {
+		r, err := integClient.Query("SELECT " + expr)
+		if err != nil {
+			t.Errorf("%s: %v", expr, err)
+		} else if got := r.Rows[0][0]; got != want {
+			t.Errorf("%s = %q, want %q", expr, got, want)
+		}
+	}
+}
