@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"syscall"
 
 	"golang.org/x/term"
 
@@ -70,7 +69,7 @@ func main() {
 	}
 	if *password == "" {
 		fmt.Print("Password: ")
-		pw, err := term.ReadPassword(syscall.Stdin)
+		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
 		if err != nil {
 			line, _ := r.ReadString('\n')
 			*password = strings.TrimSpace(line)

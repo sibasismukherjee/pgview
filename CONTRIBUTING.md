@@ -66,6 +66,24 @@ keyboard-driven PostgreSQL viewer that stays out of the way.
 A running PostgreSQL instance (local or via a proxy) is needed for manual
 testing; the automated tests are unit tests and do not require one.
 
+### Developing on Windows
+
+pgview does not ship a Windows binary; users run it from WSL2. The code base
+does build and test on Windows, so you can develop from there using Cygwin or
+Git Bash with the regular Windows Go toolchain:
+
+- `make build` writes `bin/pgview.exe`. Without `make`, run `go build -o bin/ .`
+- Go resolves `~` from `%USERPROFILE%`, not from Cygwin's `$HOME`. Your config is
+  in `C:\Users\<you>\.pgview\`, even when the Cygwin home is somewhere else.
+- `go test -race` needs a C compiler (cgo). Plain `go test ./...` does not, and CI
+  runs the race detector on every PR.
+- Check the shipped platforms before pushing:
+  `GOOS=linux go vet ./... && GOOS=darwin go vet ./...`
+
+Keep the code portable: use `os.Stdin.Fd()` rather than `syscall.Stdin`,
+`filepath.Join` for paths, and `setTestHome` in TUI tests that need a home
+directory. `.gitattributes` keeps LF line endings on every platform.
+
 ### Clone and build
 
 ```bash

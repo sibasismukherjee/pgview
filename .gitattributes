@@ -1,0 +1,7 @@
+# Keep LF in the working tree on every platform. gofmt, bash and the Docker
+# seed scripts all break on CRLF, and Git for Windows converts by default.
+* text=auto eol=lf
+
+*.gif      binary
+*.png      binary
+bin/pgview binary

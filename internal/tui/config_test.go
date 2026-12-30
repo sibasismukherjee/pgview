@@ -9,7 +9,7 @@ import (
 func writeConfigFile(t *testing.T, content string) (cleanup func()) {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("HOME", dir) // LoadConfig uses os.UserHomeDir() → $HOME
+	setTestHome(t, dir)
 	cfgDir := filepath.Join(dir, ".pgview")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func writeConfigFile(t *testing.T, content string) (cleanup func()) {
 
 func TestLoadConfigDefault(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	setTestHome(t, dir)
 	cfg := LoadConfig()
 	if cfg.DMLConfirmThreshold != defaultConfirmThreshold {
 		t.Errorf("DMLConfirmThreshold: got %d, want %d", cfg.DMLConfirmThreshold, defaultConfirmThreshold)
@@ -76,7 +76,7 @@ func TestLoadConfigAuditDir(t *testing.T) {
 
 func TestLoadConfigAuditDirTilde(t *testing.T) {
 	writeConfigFile(t, "audit_dir: ~/audit-logs\n")
-	// HOME was set by writeConfigFile; resolve it the same way LoadConfig does.
+	// The home directory was set by writeConfigFile; resolve it the same way LoadConfig does.
 	home, _ := os.UserHomeDir()
 	cfg := LoadConfig()
 	want := filepath.Join(home, "audit-logs")
