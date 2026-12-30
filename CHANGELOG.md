@@ -257,7 +257,7 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ---
 
-## [v0.2.0] — 2026-03-25
+## [v0.2.0] — 2026-03-26
 
 ### Added
 
