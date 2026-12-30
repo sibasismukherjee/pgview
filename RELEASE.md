@@ -32,9 +32,13 @@ Save connections and switch between them, and stop runaway queries by default.
 - **Query timeout:** every query is stopped after 60 seconds by default, also behind pgBouncer in transaction mode ([#36](https://github.com/sibasismukherjee/pgview/issues/36))
 - `pgview add-connection` saves a connection from a script
 
+**Fixes**
+- The audit restore file undoes changes on the right table and covers every inserted row. pgview warns when a change cannot be undone ([#37](https://github.com/sibasismukherjee/pgview/issues/37))
+
 **Upgrade notes**
 - Queries that take longer than 60 seconds are now stopped. Set `query_timeout` in `~/.pgview/config.yml` to allow more time
 - `pgview` without connection flags opens the connection picker instead of prompting
+- Review restore files written by v0.5.0 to v0.6.0 before you run them: they can target the wrong table
 
 **Changes:** [v0.6.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.6.0...main)
 

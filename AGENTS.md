@@ -34,6 +34,8 @@ internal/
     completion.go              # Tab-completion engine for the SQL editor
     descview.go                # Describe view: column schema, types, nullability, defaults
     sqlview.go                 # SQL editor: full-screen input, run, completion hints
+    restore.go                 # Runs writes in audit mode and records how to undo them
+    sqlparse.go                # SQL tokenizer; finds the table and clauses of a write
                                #   Templates panel: buildSQLTemplates(), splitTable(), firstPK()
                                #   Left panel = templatesTable (prop 2) + historyTable (prop 1)
                                #   Ctrl+T → templates, Ctrl+R → history, Enter → load into editor
@@ -52,6 +54,7 @@ go.mod / go.sum                # Go module definitions
 - **`pgIdent()`** for all identifier quoting: double-quote escaping prevents SQL injection via table/column names.
 - **Mouse scroll via `Application.SetMouseCapture`**: tview's built-in `Table` mouse handler only adjusts `rowOffset` on scroll, which `Draw()` clamps away when all rows fit on screen. The global capture intercepts scroll events, moves the *selection* instead (viewport follows selection), and adjusts `columnOffset` for horizontal scroll. Returning `nil` from the capture consumes the event and triggers a redraw.
 - **Passwords are never persisted**: `config.Connection` has no password field; the picker asks on every connect.
+- **User writes go through `execAudited()`**: it logs the statement and writes the restore SQL. Do not call `app.client.Query()` directly for them.
 - **`useClient()` is the only place that changes `app.client`**: it resets per-connection state and rolls over the audit session. New per-connection fields on `App` must be reset there. Goroutines must capture `app.client` before they start.
 - **Query timeout via cancel request** (`internal/db/timeout.go`): `Client.withTimeout()` wraps every statement. Do not replace it with `SET statement_timeout`: it does not stick, and leaks to other clients, behind PgBouncer in transaction mode. New ways to run SQL on `Client` must go through `withTimeout()`.
 - **SQL templates always built at editor-open time**: `buildSQLTemplates()` is called once when `openSQL()` runs, using columns fetched via `fetchColumns(curTable)` and the first PK from `TableInfo()`. The result is stored in the closure-scoped `tplItems` slice that the templates panel's `SetInputCapture` references.

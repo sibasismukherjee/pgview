@@ -51,7 +51,7 @@ You spot the bad rows. Press `f` to open the row viewer, inspect every field, an
 tac ~/.pgview/sessions/restore_mydb_20260331_091355_a1b2c3d4.sql | grep -v '^--' | psql
 ```
 
-Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. Open the table you want to change before you start the SQL editor, because the restore file is written for the table opened last ([#37](https://github.com/sibasismukherjee/pgview/issues/37)).
+Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. On macOS, use `tail -r` instead of `tac`. pgview warns in the footer when a change cannot be undone, such as `TRUNCATE`, DDL, or an update of more than 1,000 rows.
 
 Audit mode also asks for confirmation before any DML that touches more than 50 rows. You won't accidentally UPDATE the whole table.
 

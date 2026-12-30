@@ -29,6 +29,14 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ### Fixed
 
+- Audit restore file ([#37](https://github.com/sibasismukherjee/pgview/issues/37)):
+  - Restore statements and the audit log use the table named in the SQL. Before, they used the table opened last, so the restore file could change the wrong table or stay empty
+  - An `INSERT` of several rows is fully undone. Before, only the first row was removed
+  - Rows are found by all columns of a composite primary key, and a `WHERE` in a subquery, `UPDATE … FROM`, `DELETE … USING`, and `RETURNING` are handled
+  - Values of every data type are restored unchanged, including JSON, arrays, and text with line breaks
+  - An `UPDATE` only restores the columns it changed
+  - A change that cannot be undone, such as `TRUNCATE` or DDL, is recorded with the reason in the restore file and shown in the footer
+  - The undo command names one file, and uses `tail -r` on macOS, which has no `tac`
 - pgview builds and its tests pass on Windows, for development only. Released platforms are unchanged
 
 ---
