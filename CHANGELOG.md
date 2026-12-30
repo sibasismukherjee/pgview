@@ -80,8 +80,8 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 **Audit logging**
 - `Ctrl+A` toggles audit mode; a `● AUDIT` badge appears in the header (amber while no DML has run, red after the first DML)
-- Every statement (SELECT, DML, filter, stats) is written to a JSON-L audit log in `~/.pgview/sessions/` (configurable)
-- A companion restore SQL file is written alongside the audit log with the inverse DML (UPDATEs become the original values, DELETEs become INSERTs, INSERTs become DELETE keyed on the RETURNING PK) so the session can be rolled back with `tac restore_*.sql | grep -v '^--' | psql`
+- Every statement (SELECT, DML, filter, stats) is written to a plain-text audit log in `~/.pgview/sessions/` (configurable)
+- A companion restore SQL file is written alongside the audit log with the inverse DML (UPDATEs become the original values, DELETEs become INSERTs, INSERTs become DELETE keyed on the RETURNING PK) so the session can be rolled back with `tac <restore file> | grep -v '^--' | psql`
 - DML confirmation prompt fires before any `UPDATE`, `DELETE`, or `TRUNCATE` that would affect more than the configured threshold (default 50 rows); the threshold is checked via `COUNT(*)` using the same WHERE clause
 - `-audit` flag and `PGVIEW_AUDIT=1` env var pre-enable audit mode at startup
 - Ctrl+A prompts for the log directory (pre-filled with the resolved default) before enabling; accepts `Enter` to confirm or `Esc` to cancel

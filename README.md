@@ -45,11 +45,13 @@ An order pipeline is failing. You ssh into the prod box, launch pgview, and star
 /  status=failed amount>0
 ```
 
-You spot the bad rows. Press `f` to open the row viewer, inspect every field, and confirm the issue. Switch to the SQL editor (`e`), turn on audit mode (`Ctrl+A`), and run the fix. Every statement — SELECT, UPDATE — is written to a JSON-L log with a **companion restore SQL file**. If anything goes wrong, one command rolls it all back:
+You spot the bad rows. Press `f` to open the row viewer, inspect every field, and confirm the issue. Switch to the SQL editor (`e`), turn on audit mode (`Ctrl+A`), and run the fix. Every statement — SELECT, UPDATE — is written to a log file with a **companion restore SQL file**. If anything goes wrong, run the restore file in reverse to undo the session. pgview prints the command with the right file name when you quit:
 
 ```bash
-tac ~/.pgview/sessions/restore_*.sql | grep -v '^--' | psql
+tac ~/.pgview/sessions/restore_mydb_20260331_091355_a1b2c3d4.sql | grep -v '^--' | psql
 ```
+
+Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. Open the table you want to change before you start the SQL editor, because the restore file is written for the table opened last ([#37](https://github.com/sibasismukherjee/pgview/issues/37)).
 
 Audit mode also asks for confirmation before any DML that touches more than 50 rows. You won't accidentally UPDATE the whole table.
 
@@ -192,7 +194,7 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 | **SQL editor** | Full-screen editor with schema-aware `Tab` completion and a template panel pre-filled with real column names |
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |
 | **Row viewer & editor** | Open any row with `f`, edit any field, save with `Ctrl+S` — NULL and empty string are visually distinct |
-| **Audit logging** | `Ctrl+A` logs every statement to JSON-L; a companion restore SQL file lets you undo the entire session |
+| **Audit logging** | `Ctrl+A` logs every statement to a file; a companion restore SQL file lets you undo changes |
 | **DML confirmation** | Configurable row threshold — pgview asks before any write that touches more than N rows |
 | **Schema browser** | `d` opens a 4-tab panel: Columns, Indexes, Constraints, and a reconstructed DDL view |
 | **Fuzzy table search** | `/` from the table list searches across all schemas instantly |
