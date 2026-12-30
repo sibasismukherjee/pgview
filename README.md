@@ -208,7 +208,7 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 2. Fork → branch from `main` → PR
 3. Run `make test lint` locally — CI blocks on failures
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for code style, commit format, and the full pipeline checklist.
+See [RELEASE.md](RELEASE.md) for the release history, and [CONTRIBUTING.md](CONTRIBUTING.md) for code style, commit format, and the full pipeline checklist.
 
 ---
 

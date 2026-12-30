@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to pgview are documented here.
+All notable changes to pgview are documented here. For a short summary of each release, see [RELEASE.md](RELEASE.md).
 
 ---
 

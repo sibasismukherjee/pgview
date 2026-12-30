@@ -150,6 +150,25 @@ make install        # go install — places binary in $(go env GOPATH)/bin
 7. Address review feedback. Keep commits focused; squash fixups before the
    PR is merged.
 
+### Documentation checklist
+
+For every user-visible change, update in the same PR:
+
+- `README.md` and `.github/wiki/`
+- `CHANGELOG.md`, under `[Unreleased]`
+- `RELEASE.md`, under `Unreleased`: highlights and upgrade notes only
+- `.github/pgview-features.yml`, for a new feature
+
+The [documentation site](https://sibasismukherjee.github.io/pgview.html) is in
+[its own repository](https://github.com/sibasismukherjee/sibasismukherjee.github.io).
+Merging to `main` syncs the feature cards, version, logo, and demo GIF. Everything
+else in `pgview.html` and `try-pgview.html` (flags, key bindings, guides) is
+written by hand and needs its own PR there.
+
+For a release, rename `Unreleased` to the version in `CHANGELOG.md` and
+`RELEASE.md`, and add the date, binaries, and links. The GitHub release text is
+taken from `CHANGELOG.md`.
+
 ### What makes a good PR
 
 - Solves one problem (not three)
@@ -195,7 +214,8 @@ pgview/
 ├── main.go                  Entry point — flag parsing, prompts, connects to DB
 ├── addconnection.go         `pgview add-connection` subcommand
 ├── Makefile                 Build, install, test, lint targets
-├── CHANGELOG.md             Release history
+├── CHANGELOG.md             All changes, per release
+├── RELEASE.md               Summary and upgrade notes per release
 ├── internal/
 │   ├── config/
 │   │   └── connections.go   Saved connection profiles

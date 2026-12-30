@@ -1,0 +1,190 @@
+# Releases
+
+A summary of every pgview release, newest first: what changed, what to watch out
+for when upgrading, and what was published. For the full list of changes, see
+[CHANGELOG.md](CHANGELOG.md). Binaries are on the
+[GitHub releases page](https://github.com/sibasismukherjee/pgview/releases).
+
+pgview uses [semantic versioning](https://semver.org/). Before 1.0.0, minor
+releases may change key bindings and defaults. Such changes are listed under
+**Upgrade notes**.
+
+| Version | Date | Type | Highlights |
+|---------|------|------|------------|
+| [Unreleased](#unreleased) | — | Minor | Connection manager, query timeout |
+| [v0.6.0](#v060) | 2026-03-31 | Minor | README redesign, simpler install |
+| [v0.5.1](#v051) | 2026-03-31 | Patch | SQL result bar, clipboard copy, export and array fixes |
+| [v0.5.0](#v050) | 2026-03-30 | Minor | Audit logging with restore SQL, DML confirmation, NULL display |
+| [v0.4.1](#v041) | 2026-03-27 | Patch | Fuzzy table search, CSV/JSON export, schema browser |
+| [v0.4.0](#v040) | 2026-03-27 | Minor | Row viewer and editor, SQL templates, mouse scroll |
+| [v0.3.0](#v030) | 2026-03-27 | Minor | Filter DSL, schema-aware completion, query history |
+| [v0.2.1](#v021) | 2026-03-26 | Patch | Tab completion and startup prompt fixes |
+| [v0.2.0](#v020) | 2026-03-26 | Minor | First release: full-screen TUI |
+
+---
+
+## Unreleased
+
+Save connections and switch between them, and stop runaway queries by default.
+
+**Highlights**
+- **Connection manager:** pick a saved connection at startup, or switch during a session with `Ctrl+N` or `:connect`. Passwords are never saved ([#9](https://github.com/sibasismukherjee/pgview/issues/9))
+- **Query timeout:** every query is stopped after 60 seconds by default, also behind pgBouncer in transaction mode ([#36](https://github.com/sibasismukherjee/pgview/issues/36))
+- `pgview add-connection` saves a connection from a script
+
+**Upgrade notes**
+- Queries that take longer than 60 seconds are now stopped. Set `query_timeout` in `~/.pgview/config.yml` to allow more time
+- `pgview` without connection flags opens the connection picker instead of prompting
+
+**Changes:** [v0.6.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.6.0...main)
+
+---
+
+## v0.6.0
+
+**2026-03-31** · Documentation release. The application itself is unchanged.
+
+**Highlights**
+- README rewritten around real-world scenarios, with the full reference on the [documentation site](https://sibasismukherjee.github.io/pgview.html)
+- The install command always fetches the latest release
+- New demo recording, and a note on using pgview from WSL2
+
+**Upgrade notes:** none
+
+- **Binaries:** Linux and macOS, amd64 and arm64
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.6.0) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.5.1...v0.6.0)
+
+---
+
+## v0.5.1
+
+**2026-03-31** · Small additions to the data grid, and two fixes.
+
+**Highlights**
+- **SQL result bar:** the query behind the current result is shown above the grid
+- **Clipboard copy:** `y` copies the selected cell or field, also inside tmux ([#14](https://github.com/sibasismukherjee/pgview/issues/14))
+
+**Fixes**
+- PostgreSQL arrays with a single element no longer show as blank
+- Export no longer freezes the screen on large or filtered tables
+
+**Upgrade notes:** none
+
+- **Binaries:** Linux and macOS, amd64 and arm64
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.5.1) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.5.0...v0.5.1)
+
+---
+
+## v0.5.0
+
+**2026-03-30** · Safer writes: log a session, undo it, and confirm large changes.
+
+**Highlights**
+- **Audit logging:** `Ctrl+A` or `-audit` logs every statement and writes a restore SQL file to undo the session ([#28](https://github.com/sibasismukherjee/pgview/issues/28), [#29](https://github.com/sibasismukherjee/pgview/issues/29))
+- **DML confirmation:** pgview asks before a write that affects more than 50 rows; the threshold is configurable ([#30](https://github.com/sibasismukherjee/pgview/issues/30))
+- **NULL display:** NULL shows as `∅` and an empty string as `''` ([#18](https://github.com/sibasismukherjee/pgview/issues/18))
+- Table stats appear while scrolling the table list, and the last write stays visible above the footer
+
+**Fixes**
+- Saving in the row editor no longer builds an `UPDATE` with broken column names
+- The restore file now covers statements with `WHERE` on its own line
+
+**Upgrade notes**
+- The `i` key is gone. Table stats are shown automatically
+- Binaries are now named `pgview_<version>_<os>_<arch>`, for example `pgview_v0.5.0_linux_amd64`
+
+- **Binaries:** Linux and macOS, amd64 and arm64
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.5.0) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.4.1...v0.5.0)
+
+---
+
+## v0.4.1
+
+**2026-03-27** · Find tables faster, inspect their structure, and export data.
+
+**Highlights**
+- **Fuzzy table search:** `/` in the table list searches all schemas ([#10](https://github.com/sibasismukherjee/pgview/issues/10))
+- **Export:** `E` writes the full result to CSV or JSON ([#11](https://github.com/sibasismukherjee/pgview/issues/11))
+- **Schema browser:** `d` shows columns, indexes, constraints, and DDL ([#13](https://github.com/sibasismukherjee/pgview/issues/13))
+
+**Upgrade notes**
+- `/` in the table list opens the fuzzy search instead of a substring filter
+- `d` opens the schema browser instead of the describe view
+
+- **Binaries:** Linux amd64, macOS amd64 and arm64. There is no Linux arm64 binary for this release
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.4.1) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.4.0...v0.4.1)
+
+---
+
+## v0.4.0
+
+**2026-03-27** · Edit rows in place and start queries from templates.
+
+**Highlights**
+- **Row viewer and editor:** `f` shows every column of a row; edit fields and save with `Ctrl+S`
+- **SQL templates:** `Ctrl+T` in the SQL editor offers statements filled in with the table's real column names
+- **Mouse and touchpad:** scroll through rows, and sideways through wide tables
+
+**Fixes**
+- The key hints are correct again after leaving the SQL editor
+
+**Upgrade notes**
+- `f` in the data view opens the row viewer instead of the single-cell popup
+
+- **Binaries:** Linux and macOS, amd64 and arm64, with checksums
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.4.0) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.3.0...v0.4.0)
+
+---
+
+## v0.3.0
+
+**2026-03-27** · Filter rows without SQL, with better help when you do write it.
+
+**Highlights**
+- **Filter DSL:** `/` in the data view accepts terms such as `status=active` and `amount>100`, and matches inside array and JSONB columns
+- **Schema-aware completion:** `Tab` suggests tables, columns, and operators that fit the column type
+- **Query history:** `Ctrl+R` lists the last 50 queries
+- Three-column header with connection, key hints, and table stats
+
+**Fixes**
+- A filter without results no longer locks the keyboard
+- pgBouncer: the simple query protocol is always used
+
+**Upgrade notes**
+- `=` and `!=` in filters match exactly. Use `col=%val%` for a substring
+
+- **Binaries:** Linux and macOS, amd64 and arm64, as `.tar.gz` with checksums
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.3.0) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.2.1...v0.3.0)
+
+---
+
+## v0.2.1
+
+**2026-03-26** · Bug fixes ([#5](https://github.com/sibasismukherjee/pgview/pull/5)).
+
+**Fixes**
+- `Tab` completion now works in the SQL editor
+- pgview asks for the database name at startup instead of silently using `postgres`
+
+**Upgrade notes:** none
+
+- **Binaries:** Linux and macOS, amd64 and arm64, as `.tar.gz` with checksums
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.2.1) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.2.0...v0.2.1)
+
+---
+
+## v0.2.0
+
+**2026-03-26** · First published release.
+
+**Highlights**
+- Full-screen TUI with a table list, paginated data view, column details, and SQL editor
+- `Tab` completion for SQL keywords and table names
+- Cells coloured by type, and UUIDs shown in their standard form
+- Password prompt without echo
+
+**Upgrade notes**
+- The experimental AI integration from earlier development builds was removed
+
+- **Binaries:** Linux and macOS, amd64 and arm64, as `.tar.gz` with checksums
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.2.0)

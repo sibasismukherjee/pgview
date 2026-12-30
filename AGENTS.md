@@ -89,6 +89,12 @@ Column schema is fetched lazily via `DescribeTable` and cached per table per edi
 
 ---
 
+## Documentation
+
+Follow the documentation checklist in `CONTRIBUTING.md` for every user-visible change. It includes `RELEASE.md` and the hand-written pages of the documentation site, which the sync workflow does not update.
+
+---
+
 ## Adding a new view
 
 1. Create `internal/tui/<view>.go` with a `show<View>()` method on `*App`.
