@@ -60,7 +60,7 @@ keyboard-driven PostgreSQL viewer that stays out of the way.
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Go | ≥ 1.22 | https://go.dev/dl/ |
+| Go | ≥ 1.25 | https://go.dev/dl/ |
 | golangci-lint | latest | https://golangci-lint.run/usage/install/ |
 
 A running PostgreSQL instance (local or via a proxy) is needed for manual

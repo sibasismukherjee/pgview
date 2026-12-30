@@ -4,6 +4,19 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ---
 
+## [Unreleased]
+
+### Security
+
+- Update the PostgreSQL driver `pgx` from 5.5.5 to 5.9.2, which fixes CVE-2026-33815, CVE-2026-33816, and CVE-2026-41889
+- Remove the `golang.org/x/crypto` dependency, which had several known vulnerabilities. The new driver does not need it
+
+### Changed
+
+- Building from source requires Go 1.25 or later
+
+---
+
 ## [v0.7.0] — 2026-12-30
 
 ### Added

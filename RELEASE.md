@@ -11,6 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
+| [Unreleased](#unreleased) | — | Patch | Security updates of dependencies |
 | [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
 | [v0.6.0](#v060) | 2026-03-31 | Minor | README redesign, simpler install |
 | [v0.5.1](#v051) | 2026-03-31 | Patch | SQL result bar, clipboard copy, export and array fixes |
@@ -20,6 +21,20 @@ releases may change key bindings and defaults. Such changes are listed under
 | [v0.3.0](#v030) | 2026-03-27 | Minor | Filter DSL, schema-aware completion, query history |
 | [v0.2.1](#v021) | 2026-03-26 | Patch | Tab completion and startup prompt fixes |
 | [v0.2.0](#v020) | 2026-03-26 | Minor | First release: full-screen TUI |
+
+---
+
+## Unreleased
+
+Security updates of dependencies.
+
+**Fixes**
+- The PostgreSQL driver is updated and `golang.org/x/crypto` is removed, to fix known vulnerabilities
+
+**Upgrade notes**
+- Building from source requires Go 1.25 or later. The binaries are not affected
+
+**Changes:** [v0.7.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.7.0...main)
 
 ---
 
