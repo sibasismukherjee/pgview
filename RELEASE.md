@@ -29,7 +29,7 @@ releases may change key bindings and defaults. Such changes are listed under
 Security updates of dependencies.
 
 **Fixes**
-- The PostgreSQL driver is updated and `golang.org/x/crypto` is removed, to fix known vulnerabilities
+- The PostgreSQL driver and `golang.org/x/text` are updated, and `golang.org/x/crypto` is removed, to fix known vulnerabilities
 
 **Upgrade notes**
 - Building from source requires Go 1.25 or later. The binaries are not affected
