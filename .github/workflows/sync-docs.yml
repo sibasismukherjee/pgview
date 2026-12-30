@@ -6,6 +6,7 @@ on:
     paths:
       - 'README.md'
       - 'CHANGELOG.md'
+      - 'RELEASE.md'
       - 'main.go'
       - '.github/wiki/**'
       - '.github/pgview-features.yml'

@@ -161,8 +161,8 @@ For every user-visible change, update in the same PR:
 
 The [documentation site](https://sibasismukherjee.github.io/pgview.html) is in
 [its own repository](https://github.com/sibasismukherjee/sibasismukherjee.github.io).
-Merging to `main` syncs the feature cards, version, logo, and demo GIF. Everything
-else in `pgview.html` and `try-pgview.html` (flags, key bindings, guides) is
+Merging to `main` syncs the feature cards, version, logo, demo GIF, and the
+releases in `RELEASE.md`, so keep the layout of that file. Everything else in `pgview.html` and `try-pgview.html` (flags, key bindings, guides) is
 written by hand and needs its own PR there.
 
 For a release, rename `Unreleased` to the version in `CHANGELOG.md` and
