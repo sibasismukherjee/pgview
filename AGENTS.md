@@ -39,6 +39,7 @@ internal/
                                #   Templates panel: buildSQLTemplates(), splitTable(), firstPK()
                                #   Left panel = templatesTable (prop 2) + historyTable (prop 1)
                                #   Ctrl+T → templates, Ctrl+R → history, Enter → load into editor
+demo/recording/                # Scenes and script for assets/demo.gif (make demo-gif)
 Makefile                       # Build, install, clean, test, lint targets
 go.mod / go.sum                # Go module definitions
 ```

@@ -4,6 +4,19 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- The demo recording shows the current version, including the connection picker ([#46](https://github.com/sibasismukherjee/pgview/issues/46))
+- `make demo-gif` records the demo in a container, from one file per scene. It replaces `assets/demo.tape` and `assets/demo-seed.sh`
+
+### Removed
+
+- The outdated binary `bin/pgview` from the repository
+
+---
+
 ## [v0.7.1] — 2026-12-30
 
 ### Security
