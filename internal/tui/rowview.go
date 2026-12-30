@@ -114,7 +114,7 @@ func (app *App) showRowView() {
 				case f.newVal == "":
 					displayVal = "''"
 				default:
-					displayVal = f.newVal
+					displayVal = tview.Escape(f.newVal)
 				}
 				valCell = tview.NewTableCell(" " + displayVal + "  [#6a6a6a](edited)[-]").
 					SetTextColor(colOK).

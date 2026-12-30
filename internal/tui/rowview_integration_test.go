@@ -33,8 +33,8 @@ func pressF(ui *testUI, field int) {
 func TestRowEditor(t *testing.T) {
 	app := auditedApp(t)
 	for _, sql := range []string{
-		`CREATE TABLE keys (c uuid, e bool, f float8, g text, v text, PRIMARY KEY (c, e, f, g))`,
-		`INSERT INTO keys SELECT 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', e, 0.1, 'NULL', 'old' FROM (VALUES (true), (false)) x(e)`,
+		`CREATE TABLE keys (a numeric(10,2), b timestamptz, c uuid, d date, e bool, f float8, g text, v text, PRIMARY KEY (a, b, c, d, e, f, g))`,
+		`INSERT INTO keys SELECT 1.50, '2026-01-02 03:04:05.678901+02', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '2026-02-03', e, 0.1, 'NULL', 'old' FROM (VALUES (true), (false)) x(e)`,
 	} {
 		if _, err := app.client.Exec(sql); err != nil {
 			t.Fatal(err)
@@ -86,7 +86,7 @@ func TestRowEditor(t *testing.T) {
 		})
 	}
 
-	openRow(app, ui, "keys", 4)
+	openRow(app, ui, "keys", 7)
 	edit("er")
 	ui.waitGone("(edited)")
 	app.tv.QueueUpdate(func() {

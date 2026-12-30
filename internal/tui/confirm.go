@@ -38,22 +38,46 @@ func hasWhereClause(sql string) bool {
 	return regexp.MustCompile(`(?i)\bWHERE\b`).MatchString(sql)
 }
 
-// estimateDMLRows runs EXPLAIN (FORMAT JSON) and returns the planner's top-level
-// Plan Rows estimate. Returns -1 on any error so callers treat it as "unknown".
+// planNode is the part of EXPLAIN (FORMAT JSON) output that estimates rows.
+type planNode struct {
+	NodeType     string     `json:"Node Type"`
+	Relationship string     `json:"Parent Relationship"`
+	Rows         float64    `json:"Plan Rows"`
+	Plans        []planNode `json:"Plans"`
+}
+
+// parsePlanRows returns how many rows a write is estimated to change, or -1.
+// A ModifyTable node reports the rows it returns, which is 0 without
+// RETURNING, so the rows of its input count.
+func parsePlanRows(explain string) int64 {
+	var plans []struct{ Plan planNode }
+	if err := json.Unmarshal([]byte(explain), &plans); err != nil || len(plans) == 0 {
+		return -1
+	}
+	plan := plans[0].Plan
+	if plan.NodeType != "ModifyTable" {
+		return int64(plan.Rows)
+	}
+	if len(plan.Plans) == 0 {
+		return -1
+	}
+	rows := 0.0
+	for _, p := range plan.Plans {
+		if p.Relationship != "InitPlan" && p.Relationship != "SubPlan" {
+			rows += p.Rows
+		}
+	}
+	return int64(rows)
+}
+
+// estimateDMLRows asks the planner how many rows sql will change.
+// Returns -1 on any error so callers treat it as "unknown".
 func (app *App) estimateDMLRows(sql string) int64 {
 	result, err := app.client.Query("EXPLAIN (FORMAT JSON) " + sql)
 	if err != nil || len(result.Rows) == 0 || len(result.Rows[0]) == 0 {
 		return -1
 	}
-	var plans []struct {
-		Plan struct {
-			PlanRows float64 `json:"Plan Rows"`
-		} `json:"Plan"`
-	}
-	if err := json.Unmarshal([]byte(result.Rows[0][0]), &plans); err != nil || len(plans) == 0 {
-		return -1
-	}
-	return int64(plans[0].Plan.PlanRows)
+	return parsePlanRows(result.Rows[0][0])
 }
 
 // defaultConfirmThreshold is the built-in row-count gate when no config is set.

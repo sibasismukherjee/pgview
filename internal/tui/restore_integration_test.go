@@ -234,3 +234,27 @@ func TestRowEditorRestore(t *testing.T) {
 		t.Errorf("after undo: %s, want %s", got, before)
 	}
 }
+
+// The confirmation depends on the estimated number of changed rows.
+func TestConfirmThreshold(t *testing.T) {
+	app := auditedApp(t)
+	if _, err := app.client.Exec("ANALYZE big"); err != nil {
+		t.Fatal(err)
+	}
+	app.dmlConfirmThreshold = 50
+	ui := startUI(t, app)
+	run := func(sql string) { app.tv.QueueUpdateDraw(func() { app.executeWithGuards(sql) }) }
+	run("UPDATE big SET n = 1 WHERE id = 5")
+	ui.waitFor("1 row  ·")
+	run("UPDATE big SET n = 2 WHERE id <= 500")
+	ui.waitFor("High-impact DML")
+	ui.waitGone("affected:  unknown")
+	ui.key(tcell.KeyEscape)
+	ui.waitFor("DML cancelled")
+	run("INSERT INTO big SELECT g, 0 FROM generate_series(2000, 2100) g")
+	ui.waitFor("affected:  101")
+	ui.key(tcell.KeyEscape)
+	ui.waitFor("DML cancelled")
+	run("SELECT '[true]'::json AS flags")
+	ui.waitFor("[true]")
+}

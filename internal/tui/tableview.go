@@ -228,8 +228,8 @@ func typedCell(text string, oid uint32) *tview.TableCell {
 		color = colBytes
 	}
 
-	return tview.NewTableCell(" " + text).
-		SetTextColor(color).
-		SetAlign(align).
-		SetExpansion(1)
+	return tview.NewTableCell(" " + tview.Escape(text)). // [true] is not a colour tag
+								SetTextColor(color).
+								SetAlign(align).
+								SetExpansion(1)
 }

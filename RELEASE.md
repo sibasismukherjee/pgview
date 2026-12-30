@@ -33,6 +33,7 @@ Save connections and switch between them, and stop runaway queries by default.
 - `pgview add-connection` saves a connection from a script
 
 **Fixes**
+- `numeric`, JSON, date, time, and other values are shown and exported as in `psql` ([#41](https://github.com/sibasismukherjee/pgview/issues/41))
 - The row editor only changes the selected row. In v0.4.0 to v0.6.0, saving a row could also change other rows when the primary key has several columns or is missing ([#39](https://github.com/sibasismukherjee/pgview/issues/39))
 - The audit restore file undoes changes on the right table and covers every inserted row. pgview warns when a change cannot be undone ([#37](https://github.com/sibasismukherjee/pgview/issues/37))
 
@@ -41,6 +42,8 @@ Save connections and switch between them, and stop runaway queries by default.
 - `pgview` without connection flags opens the connection picker instead of prompting
 - Review restore files written by v0.5.0 to v0.6.0 before you run them: they can target the wrong table
 - Rows of tables without a primary key, and SQL editor results, can no longer be edited in the row viewer. Use the SQL editor
+- The SQL editor only asks for confirmation above `dml_confirm_threshold` (50 rows), and no longer before every write. Set it to `-1` to always be asked
+- Exported timestamps and dates have a new format. Check scripts that read exported files
 
 **Changes:** [v0.6.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.6.0...main)
 

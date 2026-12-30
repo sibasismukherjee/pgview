@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-// nullSentinel is the string value produced by db.formatValue when a cell is NULL.
+// nullSentinel is the string value produced by package db when a cell is NULL.
 const nullSentinel = "NULL"
 
 // WriteCSV writes cols as a header row followed by rows to w.
