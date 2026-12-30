@@ -11,7 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
-| [Unreleased](#unreleased) | — | Patch | Security updates of dependencies |
+| [v0.7.1](#v071) | 2026-12-30 | Patch | Security updates of dependencies |
 | [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
 | [v0.6.0](#v060) | 2026-03-31 | Minor | README redesign, simpler install |
 | [v0.5.1](#v051) | 2026-03-31 | Patch | SQL result bar, clipboard copy, export and array fixes |
@@ -24,9 +24,9 @@ releases may change key bindings and defaults. Such changes are listed under
 
 ---
 
-## Unreleased
+## v0.7.1
 
-Security updates of dependencies.
+**2026-12-30** · Security updates of dependencies. pgview itself works as before.
 
 **Fixes**
 - The PostgreSQL driver and `golang.org/x/text` are updated, and `golang.org/x/crypto` is removed, to fix known vulnerabilities
@@ -34,7 +34,8 @@ Security updates of dependencies.
 **Upgrade notes**
 - Building from source requires Go 1.25 or later. The binaries are not affected
 
-**Changes:** [v0.7.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.7.0...main)
+- **Binaries:** Linux and macOS, amd64 and arm64
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.7.1) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.7.0...v0.7.1)
 
 ---
 
