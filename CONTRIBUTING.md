@@ -158,6 +158,7 @@ For every user-visible change, update in the same PR:
 - `CHANGELOG.md`, under `[Unreleased]`
 - `RELEASE.md`, under `Unreleased`: highlights and upgrade notes only
 - `.github/pgview-features.yml`, for a new feature
+- The [demo recording](#demo-recording), if it shows the changed feature or should show the new one
 
 The [documentation site](https://sibasismukherjee.github.io/pgview.html) is in
 [its own repository](https://github.com/sibasismukherjee/sibasismukherjee.github.io).
@@ -168,6 +169,21 @@ written by hand and needs its own PR there.
 For a release, rename `Unreleased` to the version in `CHANGELOG.md` and
 `RELEASE.md`, and add the date, binaries, and links. The GitHub release text is
 taken from `CHANGELOG.md`.
+
+### Demo recording
+
+`assets/demo.gif` is recorded with [VHS](https://github.com/charmbracelet/vhs)
+from the scenes in `demo/recording/scenes/`. To update it:
+
+1. Change a scene, or add a file and list it in `demo/recording/demo.tape`.
+   Use `Wait+Screen /text/` after each step that changes the screen: if the
+   text does not appear, the recording fails and shows the screen.
+2. Run `make demo-gif`, or `bash demo/recording/record.sh` without `make`. It
+   builds pgview from your working tree and records it against a fresh database
+   with `demo/seed.sql`. Only Docker or Podman is needed.
+3. Watch the GIF and commit it together with the scene.
+
+Each new GIF stays in the git history, so record once per PR, not per commit.
 
 ### What makes a good PR
 
@@ -216,6 +232,8 @@ pgview/
 ├── Makefile                 Build, install, test, lint targets
 ├── CHANGELOG.md             All changes, per release
 ├── RELEASE.md               Summary and upgrade notes per release
+├── demo/                    Demo kit: database, seed data, start script
+│   └── recording/           Scenes and script for assets/demo.gif
 ├── internal/
 │   ├── config/
 │   │   └── connections.go   Saved connection profiles

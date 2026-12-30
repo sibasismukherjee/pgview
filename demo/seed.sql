@@ -1,11 +1,11 @@
 -- pgview demo database
 -- Loaded automatically by postgres:16-alpine on first boot via /docker-entrypoint-initdb.d/
 --
--- public schema  →  used by the demo GIF (demo.tape)
+-- public schema  →  used by the demo GIF (recording/)
 -- demo schema    →  used by the try-pgview walkthrough guide
 
 -- ═══════════════════════════════════════════════════════════════
--- public schema  (demo tape: routes, orders)
+-- public schema  (demo GIF: orders)
 -- ═══════════════════════════════════════════════════════════════
 
 CREATE TABLE public.routes (

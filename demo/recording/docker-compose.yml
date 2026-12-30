@@ -1,0 +1,27 @@
+# Used by record.sh. No ports are published, so it does not clash with the
+# demo kit in the parent folder.
+services:
+  db:
+    image: postgres:16-alpine
+    command: ["-p", "5433"]
+    environment:
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: demodb
+    volumes:
+      - ../seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck:
+      # -h: the server that runs the seed script only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5433", "-U", "postgres", "-d", "demodb"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+
+  recorder:
+    build:
+      context: ../..
+      dockerfile: demo/recording/Dockerfile
+    # Makes the database reachable on localhost:5433, as in the demo kit.
+    network_mode: "service:db"
+    depends_on:
+      db:
+        condition: service_healthy

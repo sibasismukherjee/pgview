@@ -3,7 +3,7 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 LDFLAGS := -ldflags "-X main.version=$(VERSION) -s -w"
 OUTDIR  := bin
 
-.PHONY: all build install clean test lint
+.PHONY: all build install clean test lint demo-gif
 
 all: build
 
@@ -28,6 +28,10 @@ test:
 ## lint: run golangci-lint (must be installed separately)
 lint:
 	golangci-lint run ./...
+
+## demo-gif: record assets/demo.gif (needs Docker or Podman)
+demo-gif:
+	bash demo/recording/record.sh
 
 ## clean: remove build artefacts
 clean:
