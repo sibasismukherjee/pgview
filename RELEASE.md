@@ -34,7 +34,6 @@ releases may change key bindings and defaults. Such changes are listed under
 - **Bookmarks:** save a query with `Ctrl+S` and find it again with `Ctrl+P` ([#15](https://github.com/sibasismukherjee/pgview/issues/15))
 - **Filter builder:** `F` in the data view builds a filter for the current column ([#17](https://github.com/sibasismukherjee/pgview/issues/17))
 - **Sorting:** `s` sorts by the current column, `S` adds more sort levels ([#21](https://github.com/sibasismukherjee/pgview/issues/21))
-
 - **Safer writes:** a write is checked against the row limit again before the commit, and the restore file covers rows changed through foreign keys ([#65](https://github.com/sibasismukherjee/pgview/issues/65), [#54](https://github.com/sibasismukherjee/pgview/issues/54))
 - **Cancel a query:** `Esc` stops a running query on the server ([#64](https://github.com/sibasismukherjee/pgview/issues/64))
 - **33 bugs fixed**, found in a test of the whole program. See the [changelog](CHANGELOG.md#unreleased)
