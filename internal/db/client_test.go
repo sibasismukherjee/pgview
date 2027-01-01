@@ -128,3 +128,44 @@ func TestQueryResult_IsZeroByDefault(t *testing.T) {
 		t.Error("expected empty Tag on zero value")
 	}
 }
+
+// What the URL says stays, unless another argument says otherwise.
+func TestBuildDSN_URLParts(t *testing.T) {
+	const full = "postgres://alice:old@host:5433/app?application_name=x&sslmode=require"
+	for _, tc := range []struct{ name, url, user, pass, dbname, sslmode, want string }{
+		{"nothing given", full, "", "", "", "", full},
+		{"sslmode", full, "", "", "", "disable", "postgres://alice:old@host:5433/app?application_name=x&sslmode=disable"},
+		{"database", full, "", "", "other", "", "postgres://alice:old@host:5433/other?application_name=x&sslmode=require"},
+		{"password", full, "", "new", "", "", "postgres://alice:new@host:5433/app?application_name=x&sslmode=require"},
+		{"same user keeps the password", full, "alice", "", "", "", full},
+		{"another user does not", full, "bob", "", "", "", "postgres://bob:@host:5433/app?application_name=x&sslmode=require"},
+		{"user in a parameter", "postgres://host/app?user=carol", "bob", "pw", "", "", "postgres://bob:pw@host/app"},
+		{"default database", "postgres://alice@host", "", "", "", "", "postgres://alice@host/postgres"},
+		{"several hosts", "postgres://a:1,b:2/app", "", "", "", "", "postgres://a:1,b:2/app"},
+	} {
+		if got := buildDSN(tc.url, tc.user, tc.pass, tc.dbname, tc.sslmode); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestMissing(t *testing.T) {
+	for _, tc := range []struct {
+		url, user, pass, dbname string
+		want                    Needs
+	}{
+		{"host:5432", "", "", "", Needs{User: true, Password: true, DBName: true}},
+		{"host:5432", "u", "p", "d", Needs{}},
+		{"postgres://u:p@host/d", "", "", "", Needs{}},
+		{"postgres://u@host/d", "", "", "", Needs{Password: true}},
+		{"postgres://u@host/d", "", "p", "", Needs{}},
+		{"postgres://host/d", "", "", "", Needs{User: true, Password: true}},
+		{"postgres://host/d?user=u&password=p", "", "", "", Needs{}},
+		{"postgres://u:p@host/d", "other", "", "", Needs{Password: true}},
+		{"postgres://u:@host/d", "", "", "", Needs{}}, // an empty password is given
+	} {
+		if got := Missing(tc.url, tc.user, tc.pass, tc.dbname); got != tc.want {
+			t.Errorf("Missing(%q, %q, %q, %q) = %+v, want %+v", tc.url, tc.user, tc.pass, tc.dbname, got, tc.want)
+		}
+	}
+}

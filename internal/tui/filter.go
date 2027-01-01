@@ -1,26 +1,25 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 )
 
 // parseFilter converts a user filter string into a SQL WHERE clause fragment
-// (no "WHERE" keyword). Returns "" if input is blank or cannot be parsed.
+// (no "WHERE" keyword). Returns "" if input is blank.
 //
 // Syntax (terms are whitespace-separated and AND-ed together):
 //
 //	col=val    → "col"::text ILIKE 'val'   (exact; use col=%val% for substring)
-//	col!=val   → "col"::text NOT ILIKE 'val'
-//	col>val    → "col" > 'val'
-//	col<val    → "col" < 'val'
-//	col>=val   → "col" >= 'val'
-//	col<=val   → "col" <= 'val'
+//	col!=val   → the opposite, including rows where col is NULL
+//	col>val    → "col" > 'val'             (also <, >=, <=)
 //	freetext   → col1::text ILIKE '%freetext%' OR col2::text ILIKE '%freetext%' …
 //
-// col=val always produces a column filter; if the column doesn't exist PostgreSQL
-// returns a clear error. Bare free-text tokens search across all known columns.
+// Column names and values with spaces go in double quotes. A term with an
+// operator and no such column is an error, and never a free-text search: an
+// empty result would look like an answer.
 //
 // For = and !=, wildcards are NOT added automatically — include % yourself:
 //
@@ -29,29 +28,27 @@ import (
 //	tags=eg%     → prefix match (ILIKE 'eg%')
 //
 // All values are safely escaped to prevent SQL injection.
-func parseFilter(input string, columns []columnInfo) string {
-	input = strings.TrimSpace(input)
-	if input == "" {
-		return ""
+func parseFilter(input string, columns []columnInfo) (string, error) {
+	tokens, err := tokeniseFilter(strings.TrimSpace(input))
+	if err != nil {
+		return "", err
 	}
-
-	tokens := tokeniseFilter(input)
-	if len(tokens) == 0 {
-		return ""
-	}
-
 	var clauses []string
 	for _, tok := range tokens {
-		if clause := filterTokenToSQL(tok, columns); clause != "" {
+		clause, err := filterTokenToSQL(tok, columns)
+		if err != nil {
+			return "", err
+		}
+		if clause != "" {
 			clauses = append(clauses, clause)
 		}
 	}
-	return strings.Join(clauses, " AND ")
+	return strings.Join(clauses, " AND "), nil
 }
 
 // tokeniseFilter splits input on whitespace while respecting double-quoted values.
 // e.g. `name="john doe" age>30` → ["name=\"john doe\"", "age>30"]
-func tokeniseFilter(s string) []string {
+func tokeniseFilter(s string) ([]string, error) {
 	var tokens []string
 	var cur strings.Builder
 	inQuote := false
@@ -75,12 +72,39 @@ func tokeniseFilter(s string) []string {
 	if cur.Len() > 0 {
 		tokens = append(tokens, cur.String())
 	}
-	return tokens
+	if inQuote {
+		return nil, errors.New("the filter has a double quote that is not closed")
+	}
+	return tokens, nil
 }
 
-// opRegex matches `colname op value` where op is >=, <=, !=, >, <, or =.
-// Column names must start with a letter or underscore.
-var opRegex = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)(>=|<=|!=|>|<|=)(.+)$`)
+// opRegex matches `column op value`. The column is in double quotes, or has
+// neither quotes nor an operator.
+var opRegex = regexp.MustCompile(`^(?:"((?:[^"]|"")+)"|([^"=<>!]+))(>=|<=|!=|<>|>|<|=)(.*)$`)
+
+// unquote removes the double quotes around s, if there are any.
+func unquote(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
+	}
+	return s
+}
+
+// findColumn returns the column called name. An exact match wins over one that
+// differs in case.
+func findColumn(name string, columns []columnInfo) (columnInfo, bool) {
+	for _, c := range columns {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	for _, c := range columns {
+		if strings.EqualFold(c.Name, name) {
+			return c, true
+		}
+	}
+	return columnInfo{}, false
+}
 
 // knownArrayOIDs is the set of PostgreSQL built-in array type OIDs.
 // When a column has one of these OIDs, filters use unnest() for element-wise
@@ -106,83 +130,47 @@ var knownArrayOIDs = map[uint32]bool{
 
 func isArrayOID(oid uint32) bool { return knownArrayOIDs[oid] }
 
-func filterTokenToSQL(tok string, columns []columnInfo) string {
+func filterTokenToSQL(tok string, columns []columnInfo) (string, error) {
 	m := opRegex.FindStringSubmatch(tok)
 	if m == nil {
-		// No operator → free-text search across all known columns.
-		return freeTextClause(tok, columns)
-	}
-
-	colName, op, val := m[1], m[2], m[3]
-	// Strip surrounding double-quotes from value (e.g. name="john doe")
-	if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
-		val = val[1 : len(val)-1]
-	}
-
-	// Look up the column's OID for type-aware SQL generation.
-	var oid uint32
-	for _, c := range columns {
-		if strings.EqualFold(c.Name, colName) {
-			oid = c.OID
-			break
+		if text := unquote(tok); text != tok || !strings.ContainsAny(tok, "=<>") {
+			return freeTextClause(text, columns), nil
 		}
+		return "", fmt.Errorf("cannot read the filter %s: use column=value, or put text to search for in double quotes", tok)
 	}
 
-	// Always generate a column filter — no fallback to free text.
-	// If the column doesn't exist, PostgreSQL returns a clear error.
-	qcol := pgIdent(colName)
+	name, op, val := m[2], m[3], unquote(m[4])
+	if m[1] != "" {
+		name = strings.ReplaceAll(m[1], `""`, `"`)
+	}
+	col, ok := findColumn(name, columns)
+	if !ok {
+		return "", fmt.Errorf("there is no column %s: put a name with spaces, or text to search for, in double quotes", name)
+	}
+	qcol := pgIdent(col.Name)
 	switch op {
 	case "=":
-		return elementWiseILIKE(qcol, oid, val, false)
-	case "!=":
-		return elementWiseILIKE(qcol, oid, val, true)
-	case ">", "<", ">=", "<=":
-		return fmt.Sprintf("%s %s %s", qcol, op, sqlLiteral(val))
+		return matchText(qcol, col.OID, val), nil
+	case "!=", "<>":
+		return "(" + matchText(qcol, col.OID, val) + ") IS NOT TRUE", nil
 	}
-	return ""
+	return fmt.Sprintf("%s %s %s", qcol, op, sqlLiteral(val)), nil
 }
 
-// elementWiseILIKE generates an equality/pattern condition for qcol against val.
-// For native array columns: exact → 'val' = ANY(col), wildcard → EXISTS+unnest+ILIKE.
-// For JSONB columns: exact → col @> jsonb_build_array(val::text), wildcard → EXISTS+ILIKE.
-// For scalars: col::text ILIKE val (no wildcards = exact case-insensitive match).
-func elementWiseILIKE(qcol string, oid uint32, val string, negate bool) string {
-	lit := sqlLiteral(val)
-	hasWildcard := strings.ContainsAny(val, "%_")
-
+// matchText returns a condition that compares col with val without regard to
+// case. % in val is a wildcard. In arrays and JSON arrays, one element has to
+// match.
+func matchText(qcol string, oid uint32, val string) string {
+	pattern := sqlLiteral(strings.NewReplacer(`\`, `\\`, `_`, `\_`).Replace(val))
 	switch {
 	case isArrayOID(oid):
-		if !hasWildcard {
-			if negate {
-				return fmt.Sprintf("NOT (%s = ANY(%s))", lit, qcol)
-			}
-			return fmt.Sprintf("%s = ANY(%s)", lit, qcol)
-		}
-		// Wildcard: element-wise ILIKE via unnest.
-		if negate {
-			return fmt.Sprintf("NOT EXISTS (SELECT 1 FROM unnest(%s) _t WHERE _t::text ILIKE %s)", qcol, lit)
-		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM unnest(%s) _t WHERE _t::text ILIKE %s)", qcol, lit)
-
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM unnest(%s) _t WHERE _t::text ILIKE %s)", qcol, pattern)
 	case oid == oidJSONB || oid == oidJSON:
-		if !hasWildcard {
-			if negate {
-				return fmt.Sprintf("NOT (%s @> jsonb_build_array(%s::text))", qcol, lit)
-			}
-			return fmt.Sprintf("%s @> jsonb_build_array(%s::text)", qcol, lit)
-		}
-		// Wildcard: element-wise ILIKE via jsonb_array_elements_text.
-		if negate {
-			return fmt.Sprintf("NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) _t WHERE _t ILIKE %s)", qcol, lit)
-		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) _t WHERE _t ILIKE %s)", qcol, lit)
-
-	default:
-		if negate {
-			return fmt.Sprintf("%s::text NOT ILIKE %s", qcol, lit)
-		}
-		return fmt.Sprintf("%s::text ILIKE %s", qcol, lit)
+		// #>> '{}' gives the text of any value, and a string without its quotes.
+		return fmt.Sprintf("(%s::jsonb #>> '{}' ILIKE %s OR CASE jsonb_typeof(%s::jsonb) WHEN 'array' THEN "+
+			"EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s::jsonb) _t WHERE _t ILIKE %s) END)", qcol, pattern, qcol, qcol, pattern)
 	}
+	return fmt.Sprintf("%s::text ILIKE %s", qcol, pattern)
 }
 
 // freeTextClause builds an OR-joined ILIKE across all known columns.

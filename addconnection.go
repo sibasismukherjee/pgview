@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/sibasismukherjee/pgview/internal/config"
@@ -39,6 +40,9 @@ func addConnection(args []string, stdout, stderr io.Writer) int {
 	}
 
 	path, err := config.ConnectionsPath()
+	if flagSet(fs, "port") && c.Port == 0 {
+		err = config.ErrPortZero
+	}
 	if err == nil {
 		err = config.AddConnection(path, c)
 	}
@@ -50,15 +54,9 @@ func addConnection(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// connectionFlagSet reports whether any flag that describes a connection was
-// given on the command line.
-func connectionFlagSet(fs *flag.FlagSet) bool {
+// flagSet reports whether any of the named flags was given on the command line.
+func flagSet(fs *flag.FlagSet, names ...string) bool {
 	set := false
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "url", "username", "password", "dbname", "sslmode":
-			set = true
-		}
-	})
+	fs.Visit(func(f *flag.Flag) { set = set || slices.Contains(names, f.Name) })
 	return set
 }

@@ -103,3 +103,50 @@ func TestSQLBarHeight(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLTemplates(t *testing.T) {
+	sqlOf := func(cols []columnInfo, pk ...string) map[string]string {
+		out := map[string]string{}
+		for _, item := range buildSQLTemplates("s", "T", cols, pk) {
+			out[strings.TrimSpace(item.label)] = strings.Join(strings.Fields(item.sql), " ")
+		}
+		return out
+	}
+	check := func(got map[string]string, want map[string]string) {
+		t.Helper()
+		for label, sql := range want {
+			if got[label] != sql {
+				t.Errorf("%s:\n got  %s\n want %s", label, got[label], sql)
+			}
+		}
+	}
+	// A key of two columns that the user has to fill in.
+	check(sqlOf([]columnInfo{{Name: "a"}, {Name: "b"}, {Name: "Qty"}, {Name: "at", Default: true}}, "b", "a"), map[string]string{
+		"SELECT WHERE": `SELECT * FROM "s"."T" WHERE "b" = AND "a" =`,
+		"INSERT":       `INSERT INTO "s"."T" ("a", "b", "Qty", "at") VALUES ('', '', '', DEFAULT)`,
+		"UPDATE":       `UPDATE "s"."T" SET "Qty" = '', "at" = '' WHERE "b" = AND "a" =`,
+		"DELETE":       `DELETE FROM "s"."T" WHERE "b" = AND "a" =`,
+		"UPSERT": `INSERT INTO "s"."T" ("a", "b", "Qty", "at") VALUES ('', '', '', DEFAULT) ON CONFLICT ("b", "a") ` +
+			`DO UPDATE SET "Qty" = EXCLUDED."Qty", "at" = EXCLUDED."at"`,
+	})
+	// Columns that the database fills in.
+	check(sqlOf([]columnInfo{
+		{Name: "id", Default: true, FilledIn: true, Always: "IDENTITY"}, {Name: "name"}, {Name: "len", FilledIn: true, Always: "GENERATED"},
+	}, "id"), map[string]string{
+		"INSERT": `INSERT INTO "s"."T" ("name") VALUES ('')`,
+		"UPDATE": `UPDATE "s"."T" SET "name" = '' WHERE "id" =`,
+		"UPSERT": `INSERT INTO "s"."T" ("id", "name") OVERRIDING SYSTEM VALUE VALUES ('', '') ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name"`,
+	})
+	check(sqlOf([]columnInfo{{Name: "id", FilledIn: true}}, "id"), map[string]string{"INSERT": `INSERT INTO "s"."T" DEFAULT VALUES`})
+	// Without a primary key, the first column may match several rows.
+	check(sqlOf([]columnInfo{{Name: "a"}, {Name: "b"}}), map[string]string{
+		"DELETE": `-- no primary key: check which rows this matches DELETE FROM "s"."T" WHERE "a" =`,
+		"UPSERT": `INSERT INTO "s"."T" ("a", "b") VALUES ('', '') ON CONFLICT DO NOTHING`,
+	})
+}
+
+func TestSQLPreview(t *testing.T) {
+	if got := sqlPreview("a\n  ééééé", 5); got != "a éé…" {
+		t.Errorf("got %q", got)
+	}
+}

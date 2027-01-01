@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
 const dataPageSize = 200
@@ -22,43 +25,7 @@ func (app *App) showTableList() {
 		app.pages.AddPage(pageTableList, app.tableListWidget, true, false)
 
 		// Show table stats in infoBar automatically as the user scrolls.
-		app.tableListWidget.SetSelectionChangedFunc(func(row, _ int) {
-			if row < 1 {
-				return
-			}
-			schema := strings.TrimSpace(app.tableListWidget.GetCell(row, 0).Text)
-			table := strings.TrimSpace(app.tableListWidget.GetCell(row, 1).Text)
-			if table == "" {
-				return
-			}
-			target := schema + "." + table
-			client := app.client
-			go func() {
-				estRows, pkCols, idxCount := client.TableInfo(schema, table)
-				pk := pkCols
-				if pk == "" {
-					pk = "—"
-				}
-				stats := fmt.Sprintf(
-					"[#c8daf0]%s.%s[-]  [#6a6a6a]~%s  ·  PK: %s  ·  %d idx[-]",
-					schema, table, fmtCount(estRows), pk, idxCount,
-				)
-				app.tv.QueueUpdateDraw(func() {
-					// Drop stats that arrive after leaving the list or switching connection.
-					if page, _ := app.pages.GetFrontPage(); page != pageTableList || app.client != client {
-						return
-					}
-					curRow, _ := app.tableListWidget.GetSelection()
-					if curRow >= 1 {
-						cs := strings.TrimSpace(app.tableListWidget.GetCell(curRow, 0).Text)
-						ct := strings.TrimSpace(app.tableListWidget.GetCell(curRow, 1).Text)
-						if cs+"."+ct == target {
-							app.setInfoStats(stats)
-						}
-					}
-				})
-			}()
-		})
+		app.tableListWidget.SetSelectionChangedFunc(func(int, int) { app.showTableStats() })
 	}
 
 	app.loadTableList()
@@ -72,24 +39,65 @@ func (app *App) showTableList() {
 		case event.Key() == tcell.KeyEnter:
 			app.tableEnter()
 			return nil
-		case event.Rune() == 'd':
+		case typed(event) == 'd':
 			app.tableSchema()
 			return nil
-		case event.Rune() == '/':
+		case typed(event) == '/':
 			app.showFuzzy()
 			return nil
-		case event.Rune() == 'r':
+		case typed(event) == 'r':
 			app.loadTableList()
 			return nil
-		case event.Rune() == 'e':
+		case typed(event) == 'e':
 			app.openSQL("")
 			return nil
-		case event.Rune() == 'q':
-			app.tv.Stop()
+		case typed(event) == 'q':
+			app.requestQuit()
 			return nil
 		}
 		return app.globalKeys(event)
 	})
+}
+
+// showTableStats loads the statistics of the selected table in the background
+// and shows them in the header.
+func (app *App) showTableStats() {
+	schema, table := app.selectedTable()
+	if table == "" {
+		return
+	}
+	client, wanted := app.client, app.statsWanted.Add(1)
+	go func() {
+		var info db.Table
+		err := client.Exclusive(context.Background(), func(s *db.Session) (err error) {
+			if app.statsWanted.Load() != wanted {
+				return db.ErrCancelled // the selection has moved on, or a query needs the connection
+			}
+			info, err = s.TableInfo(schema, table)
+			return err
+		})
+		if err != nil {
+			return
+		}
+		app.tv.QueueUpdateDraw(func() {
+			// Drop stats that arrive after leaving the list or switching connection.
+			if page, _ := app.pages.GetFrontPage(); page != pageTableList || app.client != client {
+				return
+			}
+			if s, t := app.selectedTable(); s == schema && t == table {
+				app.setInfoStats(fmt.Sprintf("[#c8daf0]%s[-]  [#6a6a6a]%s[-]", tview.Escape(schema+"."+table), statsText(info)))
+			}
+		})
+	}()
+}
+
+// statsText describes a table in the header.
+func statsText(t db.Table) string {
+	pk := strings.Join(t.PK, ", ")
+	if pk == "" {
+		pk = "—"
+	}
+	return fmt.Sprintf("~%s est  ·  PK: %s  ·  %d indexes", fmtCount(t.EstRows), tview.Escape(pk), t.Indexes)
 }
 
 func (app *App) loadTableList() {
@@ -108,7 +116,7 @@ func (app *App) loadTableList() {
 
 	result, err := app.client.ListTables()
 	if err != nil {
-		t.SetCell(1, 0, errCell(fmt.Sprintf("error: %v", err)))
+		t.SetCell(1, 0, errCell("error: "+tview.Escape(err.Error())))
 		return
 	}
 
@@ -126,8 +134,9 @@ func (app *App) loadTableList() {
 		if filter != "" && !strings.Contains(strings.ToLower(schema+"."+table), filter) {
 			continue
 		}
-		t.SetCell(row, 0, dataCell(" "+schema))
-		t.SetCell(row, 1, dataCell(" "+table))
+		// The reference holds the name, see selectedTable.
+		t.SetCell(row, 0, dataCell(" "+tview.Escape(schema)).SetReference(schema))
+		t.SetCell(row, 1, dataCell(" "+tview.Escape(table)).SetReference(table))
 		t.SetCell(row, 2, dataCell(" "+tableType))
 		row++
 	}
@@ -165,11 +174,11 @@ func (app *App) selectedTable() (string, string) {
 		return "", ""
 	}
 	row, _ := app.tableListWidget.GetSelection()
-	if row < 1 {
+	if row < 1 || row >= app.tableListWidget.GetRowCount() {
 		return "", ""
 	}
-	schema := strings.TrimSpace(app.tableListWidget.GetCell(row, 0).Text)
-	table := strings.TrimSpace(app.tableListWidget.GetCell(row, 1).Text)
+	schema, _ := app.tableListWidget.GetCell(row, 0).GetReference().(string)
+	table, _ := app.tableListWidget.GetCell(row, 1).GetReference().(string)
 	return schema, table
 }
 
@@ -191,7 +200,7 @@ func errCell(text string) *tview.TableCell {
 // typedCell returns a table cell coloured and aligned based on the PostgreSQL
 // column OID, so numeric values right-align, booleans get semantic colours, etc.
 func typedCell(text string, oid uint32) *tview.TableCell {
-	if text == "NULL" {
+	if text == db.Null {
 		return tview.NewTableCell(" ∅").
 			SetTextColor(colNull).
 			SetAttributes(tcell.AttrDim).

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -28,50 +29,34 @@ const (
 // Everything after a semicolon would really run, so only a single statement is
 // accepted. With analyze the query itself runs, so it must not be a write.
 func explainSQL(query string, analyze bool) (string, error) {
-	toks := tokenizeSQL(query)
-	for i, t := range toks {
-		if t.text == ";" {
-			if i < len(toks)-1 {
-				return "", errors.New("only one statement can be explained at a time")
-			}
-			query, toks = query[:t.start], toks[:i]
-		}
-	}
-	if len(toks) == 0 {
+	stmts := splitSQL(query)
+	switch {
+	case len(stmts) == 0:
 		return "", errors.New("nothing to explain: the editor is empty")
-	}
-	if toks[0].is("EXPLAIN") {
+	case len(stmts) > 1:
+		return "", errors.New("only one statement can be explained at a time")
+	case stmts[0].toks[0].is("EXPLAIN"):
 		return "", errors.New("the query already starts with EXPLAIN: run it with Ctrl+E")
-	}
-	if !analyze {
-		// With options in parentheses, an ANALYZE at the start of query is a
+	case !analyze:
+		// With options in parentheses, an ANALYZE at the start of the query is a
 		// syntax error. After a plain EXPLAIN it would run the statement.
-		return "EXPLAIN (FORMAT TEXT) " + query, nil
-	}
-	if dmlStmtType(query) != "" || changesDatabase(query) {
+		return "EXPLAIN (FORMAT TEXT) " + stmts[0].text, nil
+	case stmts[0].kind != "":
 		return "", errors.New("not run: ANALYZE executes the statement, and this one changes the database")
 	}
-	return "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + query, nil
+	return "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) " + stmts[0].text, nil
 }
 
 // runExplain runs an EXPLAIN statement. ANALYZE runs in a read-only
 // transaction, so that a function called by the query cannot change data.
-func (app *App) runExplain(sql string, analyze bool) (*db.QueryResult, error) {
+func runExplain(s *db.Session, sql string, analyze bool) (*db.QueryResult, error) {
 	if !analyze {
-		return app.client.Query(sql)
+		return s.Query(sql)
 	}
-	if app.client.InTransaction() {
+	if s.InTransaction() {
 		return nil, errors.New("not run: finish the open transaction first (COMMIT or ROLLBACK)")
 	}
-	if _, err := app.client.Query("BEGIN READ ONLY"); err != nil {
-		return nil, err
-	}
-	result, err := app.client.Query(sql)
-	_, endErr := app.client.Query("ROLLBACK")
-	if err == nil {
-		err = endErr
-	}
-	return result, err
+	return queryReadOnly(s, sql)
 }
 
 // showPlan shows the query plan over the SQL editor. closed runs when the user
@@ -91,33 +76,36 @@ func (app *App) showPlan(query string, closed func()) {
 			app.footerError(err)
 			return
 		}
-		app.setFooter("[#4ec9b0]Running…[-]")
-		app.tv.ForceDraw()
-
-		start := time.Now()
-		result, err := app.runExplain(sql, analyze)
-		rec := audit.Record{Type: audit.StmtSelect, SQL: sql, Duration: time.Since(start), Rows: -1, Err: err}
-		rec.Schema, rec.Table = statementTable(query)
-		app.logAudit(rec)
-		app.setFooter("")
-
-		subtitle := "estimate — the query has not run"
-		if analyze {
-			subtitle = "measured — the query has run"
-		}
-		body := ""
-		if err != nil {
-			subtitle = "[#f44747]error"
-			body = "[#f44747]" + tview.Escape(err.Error()) + "[-]"
-		} else {
-			lines := make([]string, len(result.Rows))
-			for i, row := range result.Rows {
-				lines[i] = row[0]
+		var result *db.QueryResult
+		app.runInBackground("Explaining", func(stop context.Context) {
+			start := time.Now()
+			err = app.client.Exclusive(stop, func(s *db.Session) (err error) {
+				result, err = runExplain(s, sql, analyze)
+				return err
+			})
+			rec := audit.Record{Type: audit.StmtSelect, SQL: sql, Duration: time.Since(start), Rows: -1, Err: err}
+			rec.Schema, rec.Table = statementTable(query)
+			app.logAudit(rec)
+		}, func() {
+			app.setFooter("")
+			subtitle := "estimate — the query has not run"
+			if analyze {
+				subtitle = "measured — the query has run"
 			}
-			body = renderPlan(lines)
-		}
-		app.setHeader("Query Plan", subtitle)
-		view.SetText(sqlBarText(query) + "\n\n" + body).ScrollToBeginning()
+			body := ""
+			if err != nil {
+				subtitle = "[#f44747]error"
+				body = "[#f44747]" + tview.Escape(err.Error()) + "[-]"
+			} else {
+				lines := make([]string, len(result.Rows))
+				for i, row := range result.Rows {
+					lines[i] = row[0]
+				}
+				body = renderPlan(lines)
+			}
+			app.setHeader("Query Plan", subtitle)
+			view.SetText(sqlBarText(query) + "\n\n" + body).ScrollToBeginning()
+		})
 	}
 
 	view.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
@@ -127,7 +115,7 @@ func (app *App) showPlan(query string, closed func()) {
 			restoreChrome()
 			closed()
 			return nil
-		case event.Rune() == 'a':
+		case typed(event) == 'a':
 			show(true)
 			return nil
 		}

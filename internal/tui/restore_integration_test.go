@@ -4,6 +4,7 @@ package tui
 
 import (
 	"cmp"
+	"context"
 	"os"
 	"slices"
 	"strings"
@@ -65,6 +66,15 @@ func auditedApp(t *testing.T) *App {
 	return app
 }
 
+// audited runs SQL as the editor does, without a confirmation.
+func (app *App) audited(sql string) (result *db.QueryResult, warning string, err error) {
+	err = app.client.Exclusive(context.Background(), func(s *db.Session) (err error) {
+		result, warning, err = app.execAudited(s, sql, nil)
+		return err
+	})
+	return result, warning, err
+}
+
 func dump(t *testing.T, app *App, table string) string {
 	t.Helper()
 	r, err := app.client.Query("SELECT x::text FROM " + table + " x ORDER BY 1")
@@ -120,7 +130,7 @@ func TestRestoreRoundTrip(t *testing.T) {
 		"DELETE FROM nokey",
 		"DELETE FROM customers",
 	} {
-		_, notUndoable, err := app.execAudited(sql, dmlStmtType(sql), anyRows)
+		_, notUndoable, err := app.audited(sql)
 		if err != nil || notUndoable != "" {
 			t.Errorf("%s: %v, not undoable: %q", sql, err, notUndoable)
 		}
@@ -148,14 +158,14 @@ func TestRestoreRoundTrip(t *testing.T) {
 
 func TestInsertResultIsUnchanged(t *testing.T) {
 	app := auditedApp(t)
-	r, _, err := app.execAudited("INSERT INTO orders VALUES (5, 'x'), (6, 'y') RETURNING name", "INSERT", anyRows)
+	r, _, err := app.audited("INSERT INTO orders VALUES (5, 'x'), (6, 'y') RETURNING name")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(r.Columns, []string{"name"}) || len(r.Rows) != 2 || !slices.Equal(r.Rows[1], []string{"y"}) || r.Tag != "INSERT 0 2" {
 		t.Errorf("result = %+v", r)
 	}
-	r, _, err = app.execAudited("INSERT INTO orders VALUES (7, 'z')", "INSERT", anyRows)
+	r, _, err = app.audited("INSERT INTO orders VALUES (7, 'z')")
 	if err != nil || len(r.Columns) != 0 || len(r.Rows) != 0 {
 		t.Errorf("result = %+v, %v", r, err)
 	}
@@ -171,15 +181,15 @@ func TestNotUndoable(t *testing.T) {
 		{"INSERT INTO orders VALUES (3, 'x') ON CONFLICT (id) DO UPDATE SET name = 'x'", "ON CONFLICT"},
 		{"UPDATE orders SET name = 'a'; UPDATE orders SET name = 'b'", "several statements"},
 		{"TRUNCATE nokey", "TRUNCATE"},
-		{"WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d", "only INSERT, UPDATE, and DELETE"},
+		{"WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d", "WITH clause"},
 		{"DROP TABLE nokey", "only INSERT, UPDATE, and DELETE"},
 	} {
-		_, reason, err := app.execAudited(tc.sql, dmlStmtType(tc.sql), anyRows)
+		_, reason, err := app.audited(tc.sql)
 		if err != nil || !strings.Contains(reason, tc.reason) {
 			t.Errorf("%s: reason %q, %v; want %q", tc.sql, reason, err, tc.reason)
 		}
 		data, _ := os.ReadFile(app.restoreLogger.Path())
-		if !strings.Contains(string(data), "-- Original : "+tc.sql) || !strings.Contains(string(data), reason) {
+		if !strings.Contains(string(data), "-- Original : "+tc.sql) || !strings.Contains(string(data), tc.reason) {
 			t.Errorf("%s: not recorded in the restore file", tc.sql)
 		}
 	}
@@ -190,7 +200,7 @@ func TestNotUndoable(t *testing.T) {
 	// Nothing to record: a query, a failed write, and a write without effect.
 	before, _ := os.ReadFile(app.restoreLogger.Path())
 	for _, sql := range []string{"SELECT 1", "UPDATE missing SET a = 1", "UPDATE big SET n = 2 WHERE id = -1"} {
-		if _, reason, _ := app.execAudited(sql, dmlStmtType(sql), anyRows); reason != "" {
+		if _, reason, _ := app.audited(sql); reason != "" {
 			t.Errorf("%s: %s", sql, reason)
 		}
 	}
@@ -203,9 +213,9 @@ func TestNotUndoable(t *testing.T) {
 func TestNotUndoableFooter(t *testing.T) {
 	app := auditedApp(t)
 	ui := startUI(t, app)
-	app.tv.QueueUpdateDraw(func() { app.doRunSQL("TRUNCATE nokey", "TRUNCATE") })
+	ui.do(func() { app.doRunSQL("TRUNCATE nokey") })
 	ui.waitFor("cannot be undone with the restore file: TRUNCATE")
-	app.tv.QueueUpdateDraw(func() { app.doRunSQL("UPDATE customers SET name = 'x' WHERE id = 1", "UPDATE") })
+	ui.do(func() { app.doRunSQL("UPDATE customers SET name = 'x' WHERE id = 1") })
 	ui.waitGone("cannot be undone")
 }
 
@@ -243,7 +253,7 @@ func TestConfirmThreshold(t *testing.T) {
 	}
 	app.dmlConfirmThreshold = 50
 	ui := startUI(t, app)
-	run := func(sql string) { app.tv.QueueUpdateDraw(func() { app.executeWithGuards(sql) }) }
+	run := func(sql string) { app.tv.QueueUpdateDraw(func() { app.executeWithGuards(sql, false) }) }
 	run("UPDATE big SET n = 1 WHERE id = 5")
 	ui.waitFor("1 row  ·")
 	run("UPDATE big SET n = 2 WHERE id <= 500")

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,53 +69,49 @@ func (r *RestoreLogger) Path() string { return r.path }
 // UndoCommand returns the shell command that undoes the session.
 func (r *RestoreLogger) UndoCommand() string { return r.undo }
 
-// In the methods below, rows maps column names to SQL literals. Every restore
+// In the functions below, row maps column names to SQL literals. Every restore
 // statement is written on one line, so that reversing the lines of the file
 // reverses the statements.
 
-// LogUpdate writes an inverse UPDATE of cols for each original row.
-func (r *RestoreLogger) LogUpdate(fqTable, origSQL string, pk, cols []string, rows []map[string]string) {
-	stmts := make([]string, len(rows))
-	for i, row := range rows {
-		sets := make([]string, len(cols))
-		for j, c := range cols {
-			sets[j] = ident(c) + " = " + oneLineLiteral(row[c])
-		}
-		stmts[i] = fmt.Sprintf("UPDATE %s SET %s WHERE %s;", fqTable, strings.Join(sets, ", "), whereKey(pk, row))
+// UpdateSQL returns an UPDATE that sets cols back to the values in row.
+func UpdateSQL(fqTable string, pk, cols []string, row map[string]string) string {
+	sets := make([]string, len(cols))
+	for i, c := range cols {
+		sets[i] = ident(c) + " = " + oneLineLiteral(row[c])
 	}
-	r.write(origSQL, fmt.Sprintf("%d original row(s)", len(rows)), stmts)
+	return fmt.Sprintf("UPDATE %s SET %s WHERE %s;", fqTable, strings.Join(sets, ", "), whereKey(pk, row))
 }
 
-// LogDelete writes an INSERT for each deleted row. overriding is needed for a
+// InsertSQL returns an INSERT for a deleted row. overriding is needed for a
 // GENERATED ALWAYS identity column.
-func (r *RestoreLogger) LogDelete(fqTable, origSQL string, cols []string, overriding bool, rows []map[string]string) {
-	idents := make([]string, len(cols))
+func InsertSQL(fqTable string, cols []string, overriding bool, row map[string]string) string {
+	idents, vals := make([]string, len(cols)), make([]string, len(cols))
 	for i, c := range cols {
-		idents[i] = ident(c)
+		idents[i], vals[i] = ident(c), oneLineLiteral(row[c])
 	}
 	clause := ""
 	if overriding {
 		clause = " OVERRIDING SYSTEM VALUE"
 	}
-	stmts := make([]string, len(rows))
-	for i, row := range rows {
-		vals := make([]string, len(cols))
-		for j, c := range cols {
-			vals[j] = oneLineLiteral(row[c])
-		}
-		stmts[i] = fmt.Sprintf("INSERT INTO %s (%s)%s VALUES (%s);",
-			fqTable, strings.Join(idents, ", "), clause, strings.Join(vals, ", "))
-	}
-	r.write(origSQL, fmt.Sprintf("%d original row(s)", len(rows)), stmts)
+	return fmt.Sprintf("INSERT INTO %s (%s)%s VALUES (%s);",
+		fqTable, strings.Join(idents, ", "), clause, strings.Join(vals, ", "))
 }
 
-// LogInsert writes a DELETE for each inserted row, given its primary key.
-func (r *RestoreLogger) LogInsert(fqTable, origSQL string, pk []string, rows []map[string]string) {
-	stmts := make([]string, len(rows))
-	for i, row := range rows {
-		stmts[i] = fmt.Sprintf("DELETE FROM %s WHERE %s;", fqTable, whereKey(pk, row))
+// DeleteSQL returns a DELETE for an inserted row, given its primary key.
+func DeleteSQL(fqTable string, pk []string, row map[string]string) string {
+	return fmt.Sprintf("DELETE FROM %s WHERE %s;", fqTable, whereKey(pk, row))
+}
+
+// LogUndo writes the statements that undo origSQL. stmts is in the order in
+// which they have to run; the file has them the other way round, because it is
+// executed in reverse. gaps lists what the statements do not cover.
+func (r *RestoreLogger) LogUndo(origSQL, captured string, stmts, gaps []string) {
+	lines := slices.Clone(stmts)
+	slices.Reverse(lines)
+	for _, gap := range gaps {
+		lines = append(lines, "-- WARNING: this may not undo everything: "+oneLine(gap))
 	}
-	r.write(origSQL, fmt.Sprintf("primary key of %d inserted row(s)", len(rows)), stmts)
+	r.write(origSQL, captured, lines)
 }
 
 // LogSkipped records a change that the restore file cannot undo, and why.

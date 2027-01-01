@@ -20,7 +20,7 @@ func TestBuildDDL_CreateTableHeader(t *testing.T) {
 		[]string{"column_name", "data_type", "not_null", "column_default"},
 		[][]string{{"id", "bigint", "true", ""}},
 	)
-	out := buildDDL("public", "orders", cols, nil, nil, nil, nil, nil)
+	out := buildDDL("public", "orders", ddlTable{}, cols, nil, nil, nil, nil, nil)
 	if !strings.Contains(out, `"public"."orders"`) {
 		t.Errorf("output missing quoted table name: %q", out)
 	}
@@ -34,7 +34,7 @@ func TestBuildDDL_ColumnWithNotNull(t *testing.T) {
 		[]string{"column_name", "data_type", "not_null", "column_default"},
 		[][]string{{"id", "bigint", "true", ""}},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, nil, nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, nil, nil, nil)
 	if !strings.Contains(out, "NOT NULL") {
 		t.Errorf("NOT NULL column should produce NOT NULL in DDL: %q", out)
 	}
@@ -45,7 +45,7 @@ func TestBuildDDL_ColumnWithDefault(t *testing.T) {
 		[]string{"column_name", "data_type", "not_null", "column_default"},
 		[][]string{{"created_at", "timestamp with time zone", "true", "now()"}},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, nil, nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, nil, nil, nil)
 	if !strings.Contains(out, "DEFAULT now()") {
 		t.Errorf("column default should appear in DDL: %q", out)
 	}
@@ -56,7 +56,7 @@ func TestBuildDDL_NullableColumnNoNotNull(t *testing.T) {
 		[]string{"column_name", "data_type", "not_null", "column_default"},
 		[][]string{{"name", "text", "false", ""}},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, nil, nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, nil, nil, nil)
 	// Strip color tags before checking plain content.
 	stripped := stripTviewTags(out)
 	if strings.Contains(stripped, "NOT NULL") {
@@ -73,7 +73,7 @@ func TestBuildDDL_ConstraintLine(t *testing.T) {
 		[]string{"constraint_name", "constraint_type", "definition"},
 		[][]string{{"t_pkey", "PRIMARY KEY", "(id)"}},
 	)
-	out := buildDDL("public", "t", cols, nil, cons, nil, nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, cons, nil, nil, nil)
 	if !strings.Contains(out, "CONSTRAINT") {
 		t.Errorf("constraint should appear in DDL: %q", out)
 	}
@@ -92,7 +92,7 @@ func TestBuildDDL_NonPrimaryIndexAppended(t *testing.T) {
 		[]string{"index_name", "is_unique", "is_primary", "method", "definition"},
 		[][]string{{"idx_t_status", "NO", "NO", "btree", "CREATE INDEX idx_t_status ON public.t USING btree (status)"}},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, nil, idxs, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, nil, idxs, nil)
 	if !strings.Contains(out, "idx_t_status") {
 		t.Errorf("non-primary index should be appended: %q", out)
 	}
@@ -108,7 +108,7 @@ func TestBuildDDL_PrimaryIndexNotAppended(t *testing.T) {
 		[]string{"index_name", "is_unique", "is_primary", "method", "definition"},
 		[][]string{{"t_pkey", "YES", "YES", "btree", "CREATE UNIQUE INDEX t_pkey ON public.t USING btree (id)"}},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, nil, idxs, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, nil, idxs, nil)
 	stripped := stripTviewTags(out)
 	// The primary key index definition should not appear as a standalone statement.
 	if strings.Contains(stripped, "CREATE UNIQUE INDEX t_pkey") {
@@ -117,7 +117,7 @@ func TestBuildDDL_PrimaryIndexNotAppended(t *testing.T) {
 }
 
 func TestBuildDDL_ColsError(t *testing.T) {
-	out := buildDDL("public", "t", nil, errTest("col fetch failed"), nil, nil, nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, nil, errTest("col fetch failed"), nil, nil, nil, nil)
 	if !strings.Contains(out, "col fetch failed") {
 		t.Errorf("column error should appear in output: %q", out)
 	}
@@ -128,14 +128,14 @@ func TestBuildDDL_ConsError(t *testing.T) {
 		[]string{"column_name", "data_type", "not_null", "column_default"},
 		[][]string{{"id", "bigint", "true", ""}},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, errTest("constraint error"), nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, errTest("constraint error"), nil, nil)
 	if !strings.Contains(out, "constraint error") {
 		t.Errorf("constraint error should appear in output: %q", out)
 	}
 }
 
 func TestBuildDDL_IdxsError(t *testing.T) {
-	out := buildDDL("public", "t", nil, nil, nil, nil, nil, errTest("index error"))
+	out := buildDDL("public", "t", ddlTable{}, nil, nil, nil, nil, nil, errTest("index error"))
 	if !strings.Contains(out, "index error") {
 		t.Errorf("index error should appear in output: %q", out)
 	}
@@ -146,7 +146,7 @@ func TestBuildDDL_EmptyTable(t *testing.T) {
 		[]string{"column_name", "data_type", "not_null", "column_default"},
 		nil,
 	)
-	out := buildDDL("public", "empty", cols, nil, nil, nil, nil, nil)
+	out := buildDDL("public", "empty", ddlTable{}, cols, nil, nil, nil, nil, nil)
 	if !strings.Contains(out, "CREATE TABLE") {
 		t.Errorf("empty table should still emit CREATE TABLE: %q", out)
 	}
@@ -164,7 +164,7 @@ func TestBuildDDL_MultipleColumns(t *testing.T) {
 			{"created_at", "timestamp with time zone", "true", "now()"},
 		},
 	)
-	out := buildDDL("public", "t", cols, nil, nil, nil, nil, nil)
+	out := buildDDL("public", "t", ddlTable{}, cols, nil, nil, nil, nil, nil)
 	stripped := stripTviewTags(out)
 	for _, col := range []string{"id", "name", "created_at"} {
 		if !strings.Contains(stripped, col) {

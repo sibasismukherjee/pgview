@@ -3,8 +3,11 @@ package export
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
 // ── WriteCSV ──────────────────────────────────────────────────────────────────
@@ -47,7 +50,7 @@ func TestWriteCSV_DataRows(t *testing.T) {
 func TestWriteCSV_NullBecomesEmptyString(t *testing.T) {
 	var buf bytes.Buffer
 	cols := []string{"col"}
-	rows := [][]string{{"NULL"}}
+	rows := [][]string{{db.Null}}
 	if err := WriteCSV(&buf, cols, rows); err != nil {
 		t.Fatalf("WriteCSV error: %v", err)
 	}
@@ -128,7 +131,7 @@ func TestWriteJSON_ArrayOfObjects(t *testing.T) {
 func TestWriteJSON_NullBecomesJSONNull(t *testing.T) {
 	var buf bytes.Buffer
 	cols := []string{"col"}
-	rows := [][]string{{"NULL"}}
+	rows := [][]string{{db.Null}}
 	if err := WriteJSON(&buf, cols, rows); err != nil {
 		t.Fatalf("WriteJSON error: %v", err)
 	}
@@ -173,5 +176,21 @@ func TestWriteJSON_MultipleRows(t *testing.T) {
 	}
 	if len(result) != 3 {
 		t.Errorf("expected 3 objects, got %d", len(result))
+	}
+}
+
+// The text NULL is a value like any other.
+func TestTextNULLIsKept(t *testing.T) {
+	var csv, js bytes.Buffer
+	rows := [][]string{{"NULL", db.Null}}
+	if err := errors.Join(WriteCSV(&csv, []string{"a", "b"}, rows), WriteJSON(&js, []string{"a", "b"}, rows)); err != nil {
+		t.Fatal(err)
+	}
+	if got := csv.String(); got != "a,b\nNULL,\n" {
+		t.Errorf("CSV = %q", got)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(js.Bytes(), &got); err != nil || got[0]["a"] != "NULL" || got[0]["b"] != nil {
+		t.Errorf("JSON = %s, %v", js.String(), err)
 	}
 }

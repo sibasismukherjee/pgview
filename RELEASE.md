@@ -11,7 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
-| [Unreleased](#unreleased) | — | Minor | Query plans, bookmarks, filter builder, sorting |
+| [Unreleased](#unreleased) | — | Minor | Query plans, bookmarks, filter builder, sorting, 33 bug fixes |
 | [v0.7.1](#v071) | 2026-12-30 | Patch | Security updates of dependencies |
 | [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
 | [v0.6.0](#v060) | 2026-03-31 | Minor | README redesign, simpler install |
@@ -35,7 +35,14 @@ releases may change key bindings and defaults. Such changes are listed under
 - **Filter builder:** `F` in the data view builds a filter for the current column ([#17](https://github.com/sibasismukherjee/pgview/issues/17))
 - **Sorting:** `s` sorts by the current column, `S` adds more sort levels ([#21](https://github.com/sibasismukherjee/pgview/issues/21))
 
+- **Safer writes:** a write is checked against the row limit again before the commit, and the restore file covers rows changed through foreign keys ([#65](https://github.com/sibasismukherjee/pgview/issues/65), [#54](https://github.com/sibasismukherjee/pgview/issues/54))
+- **Cancel a query:** `Esc` stops a running query on the server ([#64](https://github.com/sibasismukherjee/pgview/issues/64))
+- **33 bugs fixed**, found in a test of the whole program. See the [changelog](CHANGELOG.md#unreleased)
+
 **Upgrade notes**
+- `!=` in filters now includes rows where the column is NULL
+- pgview does not start when `config.yml` has an invalid or unknown setting. The message names the line
+- The `sslmode` of a URL now applies. Before, pgview always used `prefer` unless you gave `-sslmode`
 - `y` in the data view copies the value in the current column, not always the first one. Choose the column with `←` / `→`
 - `Ctrl+X` in the SQL editor shows the query plan and no longer cuts text
 

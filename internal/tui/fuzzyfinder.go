@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -18,7 +20,7 @@ type fuzzyItem struct {
 	schema    string
 	table     string
 	score     int
-	positions []int // byte offsets into "schema.table" that matched
+	positions []int // characters of "schema.table" that matched, counted from 0
 }
 
 // showFuzzy opens the fuzzy table-search overlay over the table list.
@@ -71,10 +73,8 @@ func (app *App) showFuzzy() {
 		if query == "" {
 			visibleItems = append(visibleItems, allItems...)
 		} else {
-			q := strings.ToLower(query)
 			for _, item := range allItems {
-				target := strings.ToLower(item.schema + "." + item.table)
-				score, positions := fuzzyScore(q, target)
+				score, positions := tableScore(query, item.schema, item.table)
 				if score >= 0 {
 					item.score = score
 					item.positions = positions
@@ -181,30 +181,76 @@ func (app *App) showFuzzy() {
 
 // ── Fuzzy scoring ─────────────────────────────────────────────────────────────
 
-// fuzzyScore performs a subsequence match of query inside target (both lowercase).
-// Returns (score, matchedPositions). Returns (-1, nil) when query is not a subsequence.
-// Higher score = better match. Consecutive runs and word-boundary hits score extra.
+// fuzzyScore finds the characters of query in target, in this order and without
+// regard to case. It returns a score and the matched characters, counted from
+// 0, or (-1, nil) when target does not contain them. A higher score is a better
+// match: the whole query in one piece beats letters spread over the target, and
+// so do runs of letters and matches at the start of a word.
 func fuzzyScore(query, target string) (score int, positions []int) {
-	qi := 0
-	for ti := 0; ti < len(target) && qi < len(query); ti++ {
-		if target[ti] == query[qi] {
-			positions = append(positions, ti)
-			qi++
+	q, t := foldRunes(query), foldRunes(target)
+	rate := func(positions []int) int {
+		score := len(positions) * 10
+		for i, p := range positions {
+			if i > 0 && p == positions[i-1]+1 {
+				score += 5 // consecutive run bonus
+			}
+			if p == 0 || t[p-1] == '.' || t[p-1] == '_' || t[p-1] == ' ' {
+				score += 3 // word-boundary bonus
+			}
+		}
+		return score
+	}
+	score = -1
+	for start := 0; len(q) > 0 && start+len(q) <= len(t); start++ {
+		if !slices.Equal(t[start:start+len(q)], q) {
+			continue
+		}
+		piece := make([]int, len(q))
+		for i := range piece {
+			piece[i] = start + i
+		}
+		// On a tie, the later one: the table name comes after the schema.
+		if s := rate(piece) + 100; s >= score {
+			score, positions = s, piece
 		}
 	}
-	if qi < len(query) {
+	if score >= 0 {
+		return score, positions
+	}
+	for i := 0; i < len(t) && len(positions) < len(q); i++ {
+		if t[i] == q[len(positions)] {
+			positions = append(positions, i)
+		}
+	}
+	if len(positions) < len(q) {
 		return -1, nil
 	}
-	score = len(positions) * 10
-	for i := 1; i < len(positions); i++ {
-		if positions[i] == positions[i-1]+1 {
-			score += 5 // consecutive run bonus
-		}
+	return rate(positions), positions
+}
+
+// foldRunes returns the lower-case characters of s, one for each of its
+// characters.
+func foldRunes(s string) []rune {
+	runes := []rune(s)
+	for i, r := range runes {
+		runes[i] = unicode.ToLower(r)
 	}
-	for _, p := range positions {
-		if p == 0 || target[p-1] == '.' || target[p-1] == '_' {
-			score += 3 // word-boundary bonus
-		}
+	return runes
+}
+
+// tableScore is fuzzyScore for "schema.table". A table whose name is the query,
+// or starts with it, comes first.
+func tableScore(query, schema, table string) (score int, positions []int) {
+	score, positions = fuzzyScore(query, schema+"."+table)
+	if score < 0 {
+		return score, positions
+	}
+	name, q := string(foldRunes(table)), string(foldRunes(query))
+	switch {
+	case name == q || string(foldRunes(schema))+"."+name == q:
+		score += 100
+	case strings.HasPrefix(name, q):
+		score += 50
 	}
 	return score, positions
 }
@@ -212,26 +258,31 @@ func fuzzyScore(query, target string) (score int, positions []int) {
 // fuzzyRender builds a tview-tagged display string for one fuzzy match.
 // Schema part: muted gray; table part: white; matched characters: blue.
 func fuzzyRender(item fuzzyItem) string {
-	full := item.schema + "." + item.table
-	matched := make(map[int]bool, len(item.positions))
-	for _, p := range item.positions {
-		matched[p] = true
-	}
-
-	schemaEnd := len(item.schema)
-	var b strings.Builder
-	for i := 0; i < len(full); i++ {
-		ch := tview.Escape(string(full[i]))
+	full := []rune(item.schema + "." + item.table)
+	nameAt := len([]rune(item.schema)) + 1
+	color := func(i int) string {
 		switch {
-		case matched[i]:
-			b.WriteString("[#569cd6]" + ch + "[-]")
-		case i < schemaEnd:
-			b.WriteString("[#6a6a6a]" + ch + "[-]")
-		case i == schemaEnd:
-			b.WriteString("[#6a6a6a].[-]")
-		default:
-			b.WriteString(ch)
+		case slices.Contains(item.positions, i):
+			return "#569cd6"
+		case i < nameAt:
+			return "#6a6a6a"
 		}
+		return ""
+	}
+	// Characters of one colour stay together, so that Escape sees all of a
+	// name such as "[red]".
+	var b strings.Builder
+	for start := 0; start < len(full); {
+		end := start + 1
+		for end < len(full) && color(end) == color(start) && end != nameAt && end != nameAt-1 {
+			end++
+		}
+		text := tview.Escape(string(full[start:end]))
+		if c := color(start); c != "" {
+			text = "[" + c + "]" + text + "[-]"
+		}
+		b.WriteString(text)
+		start = end
 	}
 	return b.String()
 }

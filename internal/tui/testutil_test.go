@@ -42,6 +42,7 @@ func startUI(t *testing.T, app *App) *testUI {
 	t.Cleanup(func() {
 		app.tv.Stop()
 		ui.waitStopped()
+		app.shutdown()
 	})
 	ui.waitFor("view") // logo: first frame drawn
 	// Run re-initialises the screen to 80x25, so enlarge it afterwards.
@@ -99,11 +100,40 @@ func (ui *testUI) waitGone(unwanted string) {
 	ui.waitUntil("no "+unwanted, func(s string) bool { return !strings.Contains(s, unwanted) })
 }
 
+// idle waits until no operation runs in the background.
+func (ui *testUI) idle() {
+	ui.t.Helper()
+	ui.waitUntil("the operation", func(string) bool {
+		busy := false
+		ui.app.tv.QueueUpdate(func() { busy = ui.app.op != nil })
+		return !busy
+	})
+}
+
+// do runs f on the UI goroutine and waits for the operation that it starts.
+func (ui *testUI) do(f func()) {
+	ui.t.Helper()
+	ui.app.tv.QueueUpdateDraw(f)
+	ui.idle()
+}
+
 func (ui *testUI) waitStopped() {
 	ui.t.Helper()
 	select {
 	case <-ui.done:
 	case <-time.After(10 * time.Second):
 		ui.t.Error("application did not stop")
+	}
+}
+
+// Ctrl with a letter is not that letter, and Enter, Tab, and Backspace are none.
+func TestTyped(t *testing.T) {
+	for _, k := range []tcell.Key{tcell.KeyCtrlN, tcell.KeyCtrlE, tcell.KeyEnter, tcell.KeyTab, tcell.KeyBackspace, tcell.KeyDown} {
+		if r := typed(tcell.NewEventKey(k, 0, tcell.ModNone)); r != 0 {
+			t.Errorf("key %v typed %q", k, r)
+		}
+	}
+	if r := typed(tcell.NewEventKey(tcell.KeyRune, 'n', tcell.ModNone)); r != 'n' {
+		t.Errorf("typed %q, want n", r)
 	}
 }

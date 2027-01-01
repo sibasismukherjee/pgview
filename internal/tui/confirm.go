@@ -2,40 +2,26 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
 const pageConfirm = "confirm"
 
-// dmlStmtType returns "UPDATE", "DELETE", "INSERT", "TRUNCATE", or "" for
-// read-only queries. It strips leading line comments before checking.
-func dmlStmtType(sql string) string {
-	s := strings.TrimSpace(sql)
-	for strings.HasPrefix(s, "--") {
-		nl := strings.IndexByte(s, '\n')
-		if nl < 0 {
-			return ""
-		}
-		s = strings.TrimSpace(s[nl+1:])
-	}
-	upper := strings.ToUpper(s)
-	for _, kw := range []string{"UPDATE", "DELETE", "INSERT", "TRUNCATE"} {
-		if strings.HasPrefix(upper, kw) {
-			return kw
+// hasWhere reports whether the statement itself has a WHERE clause.
+func (st sqlStatement) hasWhere() bool {
+	for _, t := range st.toks {
+		if t.depth == 0 && t.is("WHERE") {
+			return true
 		}
 	}
-	return ""
-}
-
-// hasWhereClause returns true if the SQL contains a WHERE keyword (word-boundary match).
-// This is intentionally conservative: false negatives are fine (we just confirm more often).
-func hasWhereClause(sql string) bool {
-	return regexp.MustCompile(`(?i)\bWHERE\b`).MatchString(sql)
+	return false
 }
 
 // planNode is the part of EXPLAIN (FORMAT JSON) output that estimates rows.
@@ -70,74 +56,134 @@ func parsePlanRows(explain string) int64 {
 	return int64(rows)
 }
 
-// estimateDMLRows asks the planner how many rows sql will change.
-// Returns -1 on any error so callers treat it as "unknown".
-func (app *App) estimateDMLRows(sql string) int64 {
-	result, err := app.client.Query("EXPLAIN (FORMAT JSON) " + sql)
+// defaultConfirmThreshold is the built-in row-count gate when no config is set.
+const defaultConfirmThreshold = 50
+
+// errNotConfirmed reports that the user did not want a write to run.
+var errNotConfirmed = errors.New("not confirmed")
+
+// unknownRows stands for a number of rows that is not known.
+const unknownRows = -1
+
+// question asks whether a write should run.
+type question struct {
+	title string
+	sql   string
+	rows  int64
+	// changed is set when rows is the real number, and the write has run but is
+	// not committed. Otherwise it is an estimate.
+	changed bool
+}
+
+// estimateRows asks the planner how many rows a statement will change, or
+// returns unknownRows. Only this one statement is sent: EXPLAIN covers the first
+// one, and the server would run all others.
+func estimateRows(s *db.Session, stmt sqlStatement) int64 {
+	var result *db.QueryResult
+	explain := func() (err error) {
+		result, err = s.Query("EXPLAIN (FORMAT JSON) " + stmt.text)
+		return err
+	}
+	var err error
+	if s.InTransaction() {
+		err = inTransaction(s, explain) // an error must not end the transaction of the user
+	} else {
+		err = explain()
+	}
 	if err != nil || len(result.Rows) == 0 || len(result.Rows[0]) == 0 {
-		return -1
+		return unknownRows
 	}
 	return parsePlanRows(result.Rows[0][0])
 }
 
-// defaultConfirmThreshold is the built-in row-count gate when no config is set.
-const defaultConfirmThreshold = 50
-
-// executeWithGuards is the gated entry point for all SQL from the editor.
-// DML is inspected, confirmed if needed, then handed off to doRunSQL.
-func (app *App) executeWithGuards(query string) {
-	kind := dmlStmtType(query)
-	if kind == "" {
-		// Read-only — no guards needed.
-		app.doRunSQL(query, kind)
-		return
-	}
-
+// confirmWrite decides what has to be confirmed before the statements run. It
+// returns false when the user says no. check is for execAudited: it asks again
+// when the real number of rows is above the limit, unless the user has already
+// agreed to about as many.
+func (app *App) confirmWrite(s *db.Session, query string, stmts []sqlStatement, again bool) (check func(rows int) error, ok bool) {
 	threshold := app.dmlConfirmThreshold
-	if threshold == 0 {
-		// Confirmation disabled — execute directly.
-		app.doRunSQL(query, kind)
-		return
+	if threshold == 0 && !again {
+		return nil, true
+	}
+	var writes []sqlStatement
+	for _, st := range stmts {
+		// DDL has no rows to count and has never been confirmed.
+		if st.kind != "" && (st.kind != kindDDL || again) {
+			writes = append(writes, st)
+		}
+	}
+	if len(writes) == 0 {
+		return nil, true
 	}
 
-	noWhere := (kind == "UPDATE" || kind == "DELETE") && !hasWhereClause(query)
-	estRows := app.estimateDMLRows(query)
-	// threshold == -1 means confirm all DML; otherwise compare estimate.
-	needsConfirm := kind == "TRUNCATE" || noWhere || threshold < 0 || estRows > int64(threshold) || estRows < 0
-
-	if !needsConfirm {
-		app.doRunSQL(query, kind)
-		return
+	first := writes[0]
+	q := question{sql: query, rows: unknownRows}
+	limit := int64(threshold)
+	if threshold < 0 {
+		limit = defaultConfirmThreshold
 	}
-
-	var title string
+	agreed := limit // number of rows that needs no further question
 	switch {
-	case kind == "TRUNCATE":
-		title = "TRUNCATE — this cannot be rolled back if not in a transaction"
-	case noWhere:
-		title = "No WHERE clause — full table write"
+	case len(stmts) > 1:
+		q.title = fmt.Sprintf("%d statements at once — pgview cannot tell how many rows they change", len(stmts))
+	case first.kind == kindTruncate:
+		q.title = "TRUNCATE — deletes all rows"
+	case !first.countable:
+		q.title = first.kind + " — pgview cannot tell how many rows it changes"
+	case (first.kind == "UPDATE" || first.kind == "DELETE") && !first.hasWhere():
+		q.title = "No WHERE clause — full table write"
+		q.rows = estimateRows(s, first)
 	default:
-		title = "High-impact DML"
+		q.rows = estimateRows(s, first)
+		if threshold < 0 || q.rows > limit {
+			q.title = "High-impact DML"
+			agreed = max(limit, 2*q.rows) // an estimate is never exact
+		}
+		if q.title == "" && !again {
+			break
+		}
 	}
-
-	app.showDMLConfirm(title, query, "confirm", estRows,
-		func() { app.doRunSQL(query, kind) },
-		func() { app.logAbortedDML(kind, query) },
-	)
+	if again {
+		q.title = "This runs the write again"
+	}
+	if q.title != "" {
+		if !app.ask(q) {
+			return nil, false
+		}
+		if q.rows == unknownRows || !first.hasWhere() && first.kind != "INSERT" && first.kind != "MERGE" {
+			return nil, true // agreed to any number
+		}
+	}
+	if threshold == 0 {
+		return nil, true
+	}
+	return func(rows int) error {
+		if int64(rows) <= agreed {
+			return nil
+		}
+		if !app.ask(question{title: "More rows than the limit — not committed yet", sql: query, rows: int64(rows), changed: true}) {
+			return errNotConfirmed
+		}
+		return nil
+	}, true
 }
 
-// showDMLConfirm displays a modal overlay. The user must type confirmWord and
-// press Enter to proceed; Esc aborts. onConfirm/onAbort are called accordingly.
-func (app *App) showDMLConfirm(title, sqlText, confirmWord string, estimatedRows int64, onConfirm, onAbort func()) {
-	preview := sqlText
-	if len(preview) > 80 {
-		preview = preview[:77] + "…"
-	}
-	preview = strings.ReplaceAll(preview, "\n", " ")
+// executeWithGuards runs SQL from the editor. Statements that change many rows,
+// or an unknown number, have to be confirmed. again is set when the user
+// repeats a query, which always needs a confirmation for a write.
+func (app *App) executeWithGuards(query string, again bool) { app.runSQL(query, true, again) }
 
-	rowsText := fmt.Sprintf("[#f44747::b]%d[-]", estimatedRows)
-	if estimatedRows < 0 {
+// showQuestion displays q in a modal overlay. The user must type "confirm" and
+// press Enter to proceed; Esc means no.
+func (app *App) showQuestion(q question, answer func(yes bool)) {
+	const confirmWord = "confirm"
+	rowsText := fmt.Sprintf("[#f44747::b]%d[-::-]", q.rows)
+	if q.rows < 0 {
 		rowsText = "[#6a6a6a]unknown[-]"
+	}
+	rowsLabel, hint := "Estimated rows affected:", ""
+	if q.changed {
+		rowsLabel, hint = "Rows changed:", "  [#6a6a6a]They stay locked for others until you answer. Esc rolls back.[-]"
 	}
 
 	newLine := func(text string) *tview.TextView {
@@ -156,12 +202,12 @@ func (app *App) showDMLConfirm(title, sqlText, confirmWord string, estimatedRows
 
 	box := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(newLine(""), 1, 0, false).
-		AddItem(newLine(fmt.Sprintf("  [#dc3c3c::b]⚠  %s[-]", title)), 1, 0, false).
+		AddItem(newLine(fmt.Sprintf("  [#dc3c3c::b]⚠  %s[-::-]", tview.Escape(q.title))), 1, 0, false).
 		AddItem(newLine(""), 1, 0, false).
-		AddItem(newLine(fmt.Sprintf("  [#569cd6]%s[-]", tview.Escape(preview))), 1, 0, false).
+		AddItem(newLine(fmt.Sprintf("  [#569cd6]%s[-]", tview.Escape(sqlPreview(q.sql, 80)))), 1, 0, false).
 		AddItem(newLine(""), 1, 0, false).
-		AddItem(newLine(fmt.Sprintf("  Estimated rows affected:  %s", rowsText)), 1, 0, false).
-		AddItem(newLine(""), 1, 0, false).
+		AddItem(newLine(fmt.Sprintf("  %s  %s", rowsLabel, rowsText)), 1, 0, false).
+		AddItem(newLine(hint), 1, 0, false).
 		AddItem(newLine(fmt.Sprintf("  Type [#569cd6::b]%s[-] and press Enter to proceed, or Esc to abort", confirmWord)), 1, 0, false).
 		AddItem(input, 1, 0, true).
 		AddItem(newLine(""), 1, 0, false)
@@ -189,12 +235,14 @@ func (app *App) showDMLConfirm(title, sqlText, confirmWord string, estimatedRows
 			}
 			app.pages.RemovePage(pageConfirm)
 			app.setFooter("")
-			onConfirm()
+			app.tv.SetFocus(app.pages)
+			answer(true)
 			return nil
 		case tcell.KeyEscape:
 			app.pages.RemovePage(pageConfirm)
-			app.setFooter("[#6a6a6a][aborted] DML cancelled[-]")
-			onAbort()
+			app.setFooter("")
+			app.tv.SetFocus(app.pages)
+			answer(false)
 			return nil
 		}
 		return event

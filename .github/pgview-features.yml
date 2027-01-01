@@ -17,7 +17,7 @@ features:
     key: "Ctrl+N"
 
   - name: "Query Timeout"
-    description: "Every query is stopped after 60 seconds by default, so an accidental full scan can't run away. Works behind pgBouncer in transaction mode; configurable per connection."
+    description: "Every query is stopped after 60 seconds by default, so an accidental full scan can't run away. Works behind pgBouncer in transaction mode; configurable per connection. Esc cancels a running query."
 
   - name: "NULL vs Empty String"
     description: "SQL NULL renders as ∅ and empty string as '' in all views — visually distinct and never ambiguous."
@@ -55,7 +55,7 @@ features:
     key: "f"
 
   - name: "Audit Logging"
-    description: "Records every DML with a companion restore SQL file so any session can be reversed. Amber/red badge in the header; DML confirmation prompt above threshold."
+    description: "Records every DML with a companion restore SQL file so a session can be reversed, including rows changed through foreign keys. Amber/red badge in the header; DML confirmation prompt above threshold."
     key: "Ctrl+A"
 
   - name: "Fuzzy Table Search"
@@ -63,11 +63,11 @@ features:
     key: "/"
 
   - name: "Schema Browser"
-    description: "4-tab panel: Columns, Indexes, Constraints, and a reconstructed DDL view. Navigate with 1–4 or Tab."
+    description: "4-tab panel: Columns, Indexes, Constraints, and DDL that you can run. Navigate with 1–4 or Tab."
     key: "d"
 
   - name: "Export to CSV / JSON"
-    description: "Export the full result set — no page limit — to a file. Interactive format and path prompt; NULL → empty string in CSV, null in JSON."
+    description: "Export the full table or the SQL result to a file, without a page limit. Interactive format and path prompt; NULL → empty string in CSV, null in JSON."
     key: "E"
 
   - name: "Query History"

@@ -5,10 +5,9 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"io"
-)
 
-// nullSentinel is the string value produced by package db when a cell is NULL.
-const nullSentinel = "NULL"
+	"github.com/sibasismukherjee/pgview/internal/db"
+)
 
 // WriteCSV writes cols as a header row followed by rows to w.
 // NULL values are written as empty strings.
@@ -20,7 +19,7 @@ func WriteCSV(w io.Writer, cols []string, rows [][]string) error {
 	for _, row := range rows {
 		out := make([]string, len(row))
 		for i, v := range row {
-			if v == nullSentinel {
+			if v == db.Null {
 				out[i] = ""
 			} else {
 				out[i] = v
@@ -42,7 +41,7 @@ func WriteJSON(w io.Writer, cols []string, rows [][]string) error {
 		obj := make(map[string]interface{}, len(cols))
 		for i, col := range cols {
 			if i < len(row) {
-				if row[i] == nullSentinel {
+				if row[i] == db.Null {
 					obj[col] = nil
 				} else {
 					obj[col] = row[i]

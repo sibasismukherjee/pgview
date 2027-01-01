@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/rivo/tview"
+
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
 // maxSortLevels limits how many columns the data view sorts by.
@@ -50,7 +52,8 @@ func (f columnFilter) String() string {
 }
 
 // sql returns the condition for a WHERE clause. Unlike the "/" filter, = and !=
-// compare the value itself and not its text, so that an index can be used.
+// compare the value itself and not its text, so that an index can be used. !=
+// also finds rows without a value.
 func (f columnFilter) sql() string {
 	col, lit := pgIdent(f.col), sqlLiteral(f.val)
 	switch f.op {
@@ -64,10 +67,13 @@ func (f columnFilter) sql() string {
 		case f.oid == oidJSONB || f.oid == oidJSON:
 			cond = fmt.Sprintf("(%s::jsonb @> jsonb_build_array(%s::text) OR %s::text = %s)", col, lit, col, lit)
 		default:
-			return col + " " + strings.Replace(f.op, "!=", "<>", 1) + " " + lit
+			if f.op == "!=" {
+				return col + " IS DISTINCT FROM " + lit
+			}
+			return col + " = " + lit
 		}
 		if f.op == "!=" {
-			return "NOT (" + cond + ")"
+			return "(" + cond + ") IS NOT TRUE"
 		}
 		return cond
 	case opLike:
@@ -90,25 +96,51 @@ type gridState struct {
 	offset  int
 }
 
-// where returns all conditions for a WHERE clause, or "".
-func (g gridState) where(columns []columnInfo) string {
+// where returns all conditions for a WHERE clause, or "". The error says what is
+// wrong with the "/" filter.
+func (g gridState) where(columns []columnInfo) (string, error) {
 	var conds []string
-	if c := parseFilter(g.filter, columns); c != "" {
+	c, err := parseFilter(g.filter, columns)
+	if err != nil {
+		return "", err
+	}
+	if c != "" {
 		conds = append(conds, c)
 	}
 	for _, f := range g.filters {
 		conds = append(conds, f.sql())
 	}
-	return strings.Join(conds, " AND ")
+	return strings.Join(conds, " AND "), nil
 }
 
-// orderBy returns the sort order for an ORDER BY clause, or "".
-func (g gridState) orderBy() string {
+// orderBy returns the sort order for an ORDER BY clause, or "". The primary key
+// always comes last, because rows with equal values have no fixed order: each
+// page is a query of its own, and could repeat or skip them.
+func (g gridState) orderBy(t db.Table) string {
 	keys := make([]string, len(g.sorts))
 	for i, s := range g.sorts {
 		keys[i] = pgIdent(s.col) + " " + s.direction()
 	}
+	for _, col := range t.PK {
+		if g.sortMark(col) == "" {
+			keys = append(keys, pgIdent(col))
+		}
+	}
+	if len(g.sorts) > 0 && len(t.PK) == 0 && hasRowID(t) {
+		keys = append(keys, "tableoid", "ctid")
+	}
 	return strings.Join(keys, ", ")
+}
+
+// hasRowID reports whether the rows have a physical position (ctid), as opposed
+// to those of a view or foreign table.
+func hasRowID(t db.Table) bool { return t.Kind == "r" || t.Kind == "p" || t.Kind == "m" }
+
+// stableOrder reports whether every row appears once while paging. Without a
+// primary key and without sorting it is not enforced: sorting a whole table by
+// position only to show its first page would be slow.
+func (g gridState) stableOrder(t db.Table) bool {
+	return len(t.PK) > 0 || len(g.sorts) > 0 && hasRowID(t)
 }
 
 // sortedBy returns the sort order as shown to the user, or "".

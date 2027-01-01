@@ -1,8 +1,9 @@
 package tui
 
 import (
+	"regexp"
+	"slices"
 	"strings"
-	"unicode"
 )
 
 // sqlKeywords ordered by frequency so topCompletion returns the most useful
@@ -22,35 +23,53 @@ var sqlKeywords = []string{
 	"BEGIN", "COMMIT", "ROLLBACK", "EXPLAIN", "EXPLAIN ANALYZE",
 }
 
-// cursorByteOffset converts GetCursor() (row, col) into a byte offset within text.
-func cursorByteOffset(text string, row, col int) int {
-	offset := 0
-	for i := 0; i < row; i++ {
-		nl := strings.IndexByte(text[offset:], '\n')
-		if nl < 0 {
-			return len(text)
-		}
-		offset += nl + 1
-	}
-	end := offset + col
-	if end > len(text) {
-		end = len(text)
-	}
-	return end
-}
-
 // wordAtCursor returns the word immediately before cursorPos and the byte
-// offset at which that word starts within text.
+// offset at which that word starts within text. A quoted name is one word.
 func wordAtCursor(text string, cursorPos int) (word string, start int) {
-	start = cursorPos
-	for start > 0 {
-		r := rune(text[start-1])
-		if unicode.IsSpace(r) || r == ',' || r == '(' || r == ')' || r == ';' {
-			break
+	for i := 0; i < cursorPos; i++ {
+		switch c := text[i]; {
+		case c == '"':
+			if end := skipQuoted(text[:cursorPos], i, false); end < cursorPos || text[end-1] == '"' && end-i > 1 {
+				i = end - 1
+			} else {
+				i = cursorPos // not closed yet, so the word continues
+			}
+		case isSQLSpace(c) || isSQLDelim(c):
+			start = i + 1
 		}
-		start--
 	}
 	return text[start:cursorPos], start
+}
+
+var rePlainName = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
+
+// sqlName returns an identifier as it has to be written in SQL, with quotes only
+// if it needs them.
+func sqlName(name string) string {
+	if rePlainName.MatchString(name) && !slices.Contains(reservedWords, name) {
+		return name
+	}
+	return pgIdent(name)
+}
+
+// reservedWords cannot be the name of a table or column without quotes.
+var reservedWords = strings.Fields(`all analyse analyze and any array as asc
+	asymmetric authorization binary both case cast check collate collation column
+	concurrently constraint create cross current_catalog current_date current_role
+	current_schema current_time current_timestamp current_user default deferrable
+	desc distinct do else end except false fetch for foreign freeze from full grant
+	group having ilike in initially inner intersect into is isnull join lateral
+	leading left like limit localtime localtimestamp natural not notnull null
+	offset on only or order outer overlaps placing primary references returning
+	right select session_user similar some symmetric system_user table tablesample
+	then to trailing true union unique user using variadic verbose when where
+	window with`)
+
+// completes reports whether name continues word. Quotes do not matter.
+func completes(name, word string) bool {
+	plain := func(s string) string { return strings.ToUpper(strings.ReplaceAll(s, `"`, "")) }
+	n, w := plain(name), plain(word)
+	return n != w && strings.HasPrefix(n, w)
 }
 
 // topCompletion returns the best single completion for prefix: keywords first
@@ -67,7 +86,7 @@ func topCompletion(prefix string, tableNames []string) string {
 		}
 	}
 	for _, name := range tableNames {
-		if strings.HasPrefix(strings.ToUpper(name), upper) && strings.ToUpper(name) != upper {
+		if completes(name, prefix) {
 			return name
 		}
 	}

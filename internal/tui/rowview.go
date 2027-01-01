@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
 const pageRowView = "rowview"
@@ -15,7 +18,7 @@ const pageRowView = "rowview"
 // rowField holds one column's name, current value, and any pending edit.
 type rowField struct {
 	col      string
-	origVal  string // value as loaded from the DB (used in WHERE clause)
+	origVal  string // value as loaded from the DB (used in WHERE clause); db.Null if missing
 	newVal   string // current edited value (may equal origVal if unchanged)
 	oid      uint32
 	modified bool
@@ -29,9 +32,14 @@ func (app *App) showRowView() {
 	if app.dataWidget == nil {
 		return
 	}
-	row, _ := app.dataWidget.GetSelection()
-	if row < 1 {
+	if !app.rowSelected() {
+		app.setFooter("[#dcdcaa]There is no row to open[-]")
 		return
+	}
+	row, _ := app.dataWidget.GetSelection()
+	title := app.curTable
+	if !app.dataIsTable {
+		title = "SQL result" // it can come from any table
 	}
 	restoreChrome := app.saveChrome()
 
@@ -45,16 +53,7 @@ func (app *App) showRowView() {
 		} else {
 			colName = app.dataGridCellValue(0, col)
 		}
-		// Read the raw DB value from the cell reference (set by typedCell callers).
-		// This preserves the distinction between SQL NULL ("NULL") and empty string
-		// ("") regardless of how the cell is rendered (∅ vs '').
-		var val string
-		cell := app.dataWidget.GetCell(row, col)
-		if ref := cell.GetReference(); ref != nil {
-			val = ref.(string)
-		} else {
-			val = strings.TrimSpace(cell.Text)
-		}
+		val := app.dataGridCellValue(row, col)
 		var oid uint32
 		if app.dataIsTable && col < len(app.tableColumns) {
 			oid = app.tableColumns[col].OID
@@ -105,14 +104,14 @@ func (app *App) showRowView() {
 		for i, f := range fields {
 			var colCell, valCell *tview.TableCell
 			if f.modified {
-				colCell = tview.NewTableCell(" " + f.col).
+				colCell = tview.NewTableCell(" " + tview.Escape(f.col)).
 					SetTextColor(colOK).
 					SetExpansion(1)
 				var displayVal string
-				switch {
-				case strings.EqualFold(f.newVal, "NULL"):
+				switch f.newVal {
+				case db.Null:
 					displayVal = "∅"
-				case f.newVal == "":
+				case "":
 					displayVal = "''"
 				default:
 					displayVal = tview.Escape(f.newVal)
@@ -121,7 +120,7 @@ func (app *App) showRowView() {
 					SetTextColor(colOK).
 					SetExpansion(2)
 			} else {
-				colCell = tview.NewTableCell(" " + f.col).
+				colCell = tview.NewTableCell(" " + tview.Escape(f.col)).
 					SetTextColor(tcell.ColorWhite).
 					SetExpansion(1)
 				valCell = typedCell(f.newVal, f.oid)
@@ -138,14 +137,14 @@ func (app *App) showRowView() {
 		SetBorders(1, 1, 1, 1, 1, 1).
 		AddText(fmt.Sprintf(
 			"[::b]Row Viewer[::-]  [grey]<e>/<↵>[::-] edit  [grey]<Ctrl+S>[::-] save  [grey]<Esc>[::-] close  [#6a6a6a]· %s · row %d[-]",
-			app.curTable, row,
+			tview.Escape(title), row,
 		), true, tview.AlignLeft, colPageTitle)
 	frame.SetBackgroundColor(tcell.ColorDefault)
 	frame.SetBorderColor(colBorder)
 
 	// ── PK lookup ─────────────────────────────────────────────────────────
 	schema, table := splitTable(app.curTable)
-	var pk []string // looked up on the first edit
+	var pk []string // set on the first edit
 
 	// checkEditable reports why the row cannot be edited, or nil.
 	checkEditable := func() error {
@@ -155,36 +154,32 @@ func (app *App) showRowView() {
 		if len(pk) > 0 {
 			return nil
 		}
-		cols, err := app.client.PrimaryKey(schema, table)
-		if err != nil {
-			return fmt.Errorf("reading the primary key failed: %w", err)
-		}
-		if len(cols) == 0 {
+		if app.tableInfo == nil || len(app.tableInfo.PK) == 0 {
 			return fmt.Errorf("%s has no primary key: use the SQL editor to change it", table)
 		}
-		pk = cols
+		pk = app.tableInfo.PK
 		return nil
 	}
 
 	// ── Mount and focus ───────────────────────────────────────────────────
 	app.pages.AddPage(pageRowView, frame, true, true)
 	app.tv.SetFocus(t)
-	app.setHeader("Row Viewer", app.curTable)
+	app.setHeader("Row Viewer", tview.Escape(title))
 	app.setTooltip(hotkeysRowView)
 	updateFooter()
 
 	// ── Input capture ─────────────────────────────────────────────────────
 	t.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch {
-		case event.Rune() == 'y':
+		case typed(event) == 'y':
 			selRow, _ := t.GetSelection()
 			idx := selRow - 1
 			if idx >= 0 && idx < len(fields) {
-				app.clipCopy(nullToEmpty(fields[idx].newVal))
+				app.clipCopy(fields[idx].newVal)
 			}
 			return nil
 
-		case event.Rune() == 'e' || event.Key() == tcell.KeyEnter:
+		case typed(event) == 'e' || event.Key() == tcell.KeyEnter:
 			selRow, _ := t.GetSelection()
 			idx := selRow - 1
 			if idx < 0 || idx >= len(fields) {
@@ -195,12 +190,22 @@ func (app *App) showRowView() {
 				return nil
 			}
 			f := &fields[idx]
+			current := f.newVal
+			if current == db.Null {
+				current = "NULL"
+			}
 			app.showCmdBar(
-				fmt.Sprintf("[::b]%s[::-]", f.col),
+				"[::b]"+tview.Escape(f.col)+"[::-]",
 				"new value…",
 				func(key tcell.Key) {
 					if key == tcell.KeyEnter {
-						f.newVal = app.cmdBar.GetText()
+						// The text NULL means a missing value, unless it was there before.
+						if text := app.cmdBar.GetText(); text != current {
+							f.newVal = text
+							if strings.EqualFold(text, "NULL") {
+								f.newVal = db.Null
+							}
+						}
 						f.modified = f.newVal != f.origVal
 					}
 					app.hideCmdBar()
@@ -211,7 +216,7 @@ func (app *App) showRowView() {
 				},
 			)
 			// Pre-fill with the current value so the user edits in-place.
-			app.cmdBar.SetText(f.newVal)
+			app.cmdBar.SetText(current)
 			return nil
 
 		case event.Key() == tcell.KeyCtrlS:
@@ -225,35 +230,41 @@ func (app *App) showRowView() {
 				return nil
 			}
 
-			app.setFooter("[#4ec9b0]Saving…[-]")
-			app.tv.ForceDraw()
-
-			result, notUndoable, err := app.execAudited(sql, "UPDATE", 1)
-			if err != nil {
-				app.setFooter(fmt.Sprintf("[#f44747]Not saved: %s[-]", tview.Escape(err.Error())))
-				app.setLastDML("UPDATE", sql, "", err)
-				return nil
-			}
-
-			// Mark saved fields as unmodified.
-			for i := range fields {
-				if fields[i].modified {
-					fields[i].origVal = fields[i].newVal
-					fields[i].modified = false
+			var result *db.QueryResult
+			var warning string
+			app.runInBackground("Saving", func(stop context.Context) {
+				err = app.client.Exclusive(stop, func(s *db.Session) (err error) {
+					result, warning, err = app.execAudited(s, sql, func(rows int) error {
+						if rows != 1 {
+							return fmt.Errorf("rolled back, it would change %d rows instead of 1", rows)
+						}
+						return nil
+					})
+					return err
+				})
+			}, func() {
+				if err != nil {
+					app.setLastDML("UPDATE", sql, "", err)
+					app.footerError(fmt.Errorf("Not saved: %w", err)) //nolint:staticcheck // shown to the user
+					return
 				}
-			}
-			populateTable()
-
-			tag := "UPDATE 1"
-			if result != nil && result.Tag != "" {
-				tag = result.Tag
-			}
-			app.setLastDML("UPDATE", sql, tag, nil)
-			app.setFooter(fmt.Sprintf("[#4ec9b0]Saved: %s[-]", tag))
-			_ = app.loadData() // refresh the data view in background
-			if notUndoable != "" {
-				app.setFooter(notUndoableText(notUndoable))
-			}
+				// Mark saved fields as unmodified.
+				for i := range fields {
+					if fields[i].modified {
+						fields[i].origVal = fields[i].newVal
+						fields[i].modified = false
+					}
+				}
+				populateTable()
+				app.setLastDML("UPDATE", sql, result.Tag, nil)
+				app.loadData(func(error) { // refresh the data view behind
+					app.setHeader("Row Viewer", tview.Escape(title))
+					app.setFooter(fmt.Sprintf("[#4ec9b0]Saved: %s[-]", result.Tag))
+					if warning != "" {
+						app.auditWarning(warning)
+					}
+				})
+			})
 			return nil
 
 		case event.Key() == tcell.KeyEscape:
@@ -276,7 +287,7 @@ func buildRowUpdate(schema, table string, fields []rowField, pk []string) (strin
 			continue
 		}
 		val := "NULL"
-		if !strings.EqualFold(f.newVal, "NULL") {
+		if f.newVal != db.Null {
 			val = pgQuoteLiteral(f.newVal)
 		}
 		sets = append(sets, pgIdent(f.col)+" = "+val)

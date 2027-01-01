@@ -220,6 +220,8 @@ directly on the PR page.
   (`tableview.go`, `dataview.go`, etc.).
 - Database queries live in `internal/db/client.go`. Never construct raw SQL strings in the TUI layer — use `pgIdent()` for identifier quoting and `sqlLiteral()` for value quoting.
 - Filter SQL generation lives in `internal/tui/filter.go`. SQL completion lives in `internal/tui/completion.go` and `context.go`.
+- Database work that can take long goes through `runInBackground` in `internal/tui/operation.go`. Undo statements are built in `restore.go` and `cascade.go`.
+- Compare typed characters with `typed(event)`, not `event.Rune()`, which is also set for `Ctrl` with a letter.
 
 ---
 

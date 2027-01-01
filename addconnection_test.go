@@ -52,6 +52,7 @@ func TestAddConnectionCommand_Errors(t *testing.T) {
 		want string
 	}{
 		"missing host":  {[]string{"--name", "a", "--user", "u"}, 1, "host is required"},
+		"port 0":        {[]string{"--name", "a", "--host", "h", "--user", "u", "--port", "0"}, 1, "port 0 is out of range"},
 		"no password":   {[]string{"--name", "a", "--host", "h", "--user", "u", "--password", "x"}, 2, "-password"},
 		"stray operand": {[]string{"--name", "a", "--host", "h", "--user", "u", "extra"}, 2, "unexpected argument"},
 		"help":          {[]string{"--help"}, 0, "Usage: pgview add-connection"},
@@ -69,29 +70,25 @@ func TestAddConnectionCommand_Errors(t *testing.T) {
 	}
 }
 
-func TestConnectionFlagSet(t *testing.T) {
-	tests := []struct {
+func TestFlagSet(t *testing.T) {
+	for _, tc := range []struct {
 		args []string
 		want bool
 	}{
 		{nil, false},
 		{[]string{"-audit"}, false},
 		{[]string{"-url", "localhost"}, true},
-		{[]string{"-username", "alice"}, true},
-		{[]string{"-dbname", "postgres"}, true}, // explicit, even if it is the default
-	}
-	for _, tc := range tests {
+		{[]string{"-dbname", ""}, true}, // explicit, even if it is the default
+	} {
 		fs := flag.NewFlagSet("pgview", flag.ContinueOnError)
-		for _, name := range []string{"url", "username", "password", "sslmode"} {
-			fs.String(name, "", "")
-		}
-		fs.String("dbname", "postgres", "")
+		fs.String("url", "", "")
+		fs.String("dbname", "", "")
 		fs.Bool("audit", false, "")
 		if err := fs.Parse(tc.args); err != nil {
 			t.Fatal(err)
 		}
-		if got := connectionFlagSet(fs); got != tc.want {
-			t.Errorf("connectionFlagSet(%v) = %v, want %v", tc.args, got, tc.want)
+		if got := flagSet(fs, "url", "dbname"); got != tc.want {
+			t.Errorf("flagSet(%v) = %v, want %v", tc.args, got, tc.want)
 		}
 	}
 }

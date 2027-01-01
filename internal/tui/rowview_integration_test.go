@@ -16,6 +16,7 @@ func openRow(app *App, ui *testUI, table string, field int) {
 	app.tv.QueueUpdateDraw(func() {
 		app.pages.RemovePage(pageRowView)
 		app.curTable = "pgview_restoretest." + table
+		app.resetGrid()
 		app.showData()
 	})
 	pressF(ui, field)
@@ -102,10 +103,11 @@ func TestRowEditor(t *testing.T) {
 	// A SQL result does not belong to the table opened last.
 	app.tv.QueueUpdateDraw(func() {
 		app.pages.RemovePage(pageRowView)
-		app.doRunSQL("SELECT 1 AS id, 'other' AS label", "")
+		app.doRunSQL("SELECT 1 AS id, 'other' AS label")
 	})
 	ui.waitFor("SQL Result")
 	pressF(ui, 1)
+	ui.waitFor("SQL result")
 	ui.waitFor("label")
 	ui.typeText("e")
 	ui.waitFor("SQL results are read-only")

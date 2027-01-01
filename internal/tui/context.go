@@ -1,6 +1,9 @@
 package tui
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // columnInfo holds the name and PostgreSQL data type of a table column.
 // UdtName is the information_schema.columns.udt_name value; for array columns
@@ -14,6 +17,9 @@ type columnInfo struct {
 	DataType string
 	UdtName  string
 	OID      uint32
+	Default  bool   // has a default value
+	FilledIn bool   // the database always fills it in: identity, generated, sequence
+	Always   string // GENERATED or IDENTITY for a column that refuses other values
 }
 
 // clauseKeywords are SQL clause starters we recognise. Multi-word forms come
@@ -84,27 +90,45 @@ outer:
 	return bestKw
 }
 
-// extractTables returns table names referenced after FROM and JOIN tokens in sql.
+// extractTables returns the names of the tables that sql refers to, as
+// PostgreSQL stores them, with the schema if there is one.
 func extractTables(sql string) []string {
-	tokens := strings.FieldsFunc(sql, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == '\r'
-	})
 	var tables []string
-	seen := make(map[string]bool)
-	for i, tok := range tokens {
-		upper := strings.ToUpper(tok)
-		if (upper == "FROM" || upper == "JOIN") && i+1 < len(tokens) {
-			name := tokens[i+1]
-			if strings.HasPrefix(name, "(") {
-				continue // skip subqueries
+	toks := tokenizeSQL(sql)
+	for i := 0; i < len(toks); i++ {
+		if t := toks[i]; !t.is("FROM") && !t.is("JOIN") && !t.is("INTO") && !t.is("UPDATE") {
+			continue
+		}
+		for { // FROM a, b
+			if i+1 < len(toks) && (toks[i+1].is("ONLY") || toks[i+1].is("LATERAL")) {
+				i++
 			}
-			name = strings.TrimRight(name, ",()")
-			key := strings.ToLower(name)
-			if name == "" || seen[key] {
-				continue
+			name := ""
+			for i+1 < len(toks) && toks[i+1].isIdent() {
+				i++
+				name += toks[i].name()
+				if i+1 >= len(toks) || toks[i+1].text != "." {
+					break
+				}
+				i++
+				name += "."
 			}
-			seen[key] = true
-			tables = append(tables, name)
+			if name == "" {
+				break // a subquery, or not typed yet
+			}
+			if name = strings.TrimSuffix(name, "."); !slices.Contains(tables, name) {
+				tables = append(tables, name)
+			}
+			if i+1 < len(toks) && toks[i+1].is("AS") {
+				i++
+			}
+			if i+2 < len(toks) && toks[i+1].isIdent() && toks[i+2].text == "," {
+				i++ // alias
+			}
+			if i+1 >= len(toks) || toks[i+1].text != "," {
+				break
+			}
+			i++
 		}
 	}
 	return tables
@@ -126,17 +150,17 @@ func typeOperators(dataType string) []string {
 	// These must come before scalar cases: "_text" contains "text", "_jsonb"
 	// contains "json", etc., which would otherwise match the scalar branches.
 	case strings.HasPrefix(dt, "_") && (strings.Contains(el, "text") || strings.Contains(el, "char")):
-		// text[], varchar[] — containment and ANY-membership
-		return []string{"@>", "&&", "= ANY(", "<@"}
+		// text[], varchar[] — containment
+		return []string{"@>", "&&", "<@"}
 	case strings.HasPrefix(dt, "_") && strings.Contains(el, "json"):
-		// jsonb[], json[] — jsonb containment and key-existence
-		return []string{"@>", "&&", "<@", "?"}
+		// jsonb[], json[] — containment
+		return []string{"@>", "&&", "<@"}
 	case strings.HasPrefix(dt, "_") && strings.Contains(el, "uuid"):
-		// uuid[] — containment and ANY-membership
-		return []string{"@>", "&&", "= ANY(", "<@"}
+		// uuid[] — containment
+		return []string{"@>", "&&", "<@"}
 	case strings.HasPrefix(dt, "_") || dt == "array" || strings.HasSuffix(dt, "[]"):
 		// Generic array fallback (_int4, _bool, _numeric, …)
-		return []string{"@>", "&&", "<@", "= ANY("}
+		return []string{"@>", "&&", "<@"}
 
 	// ── Scalar types ───────────────────────────────────────────────────────
 	case strings.Contains(dt, "char") || strings.Contains(dt, "text"):
@@ -159,21 +183,18 @@ func typeOperators(dataType string) []string {
 	}
 }
 
-// prevTokenAtCursor returns the non-whitespace token immediately before
-// cursorPos, skipping any leading whitespace. Returns "" at start of text.
+// prevTokenAtCursor returns the last token before cursorPos, or "". An
+// identifier is returned as PostgreSQL stores it, without table name.
 func prevTokenAtCursor(text string, cursorPos int) string {
-	i := cursorPos - 1
-	for i >= 0 && isSQLSpace(text[i]) {
-		i--
-	}
-	if i < 0 {
+	toks := tokenizeSQL(text[:cursorPos])
+	if len(toks) == 0 {
 		return ""
 	}
-	end := i + 1
-	for i > 0 && !isSQLSpace(text[i-1]) && !isSQLDelim(text[i-1]) {
-		i--
+	last := toks[len(toks)-1]
+	if strings.HasPrefix(last.text, `"`) {
+		return last.name()
 	}
-	return text[i:end]
+	return last.text
 }
 
 func isSQLSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
@@ -237,7 +258,7 @@ func contextualCompletion(word, clause string, allTables []string, columns []col
 	// 2. Table names in FROM/JOIN context.
 	if isTableContext(clause) {
 		for _, t := range allTables {
-			if strings.HasPrefix(strings.ToUpper(t), upper) && strings.ToUpper(t) != upper {
+			if completes(t, word) {
 				return t
 			}
 		}
@@ -246,10 +267,13 @@ func contextualCompletion(word, clause string, allTables []string, columns []col
 	// 3. Column names in column contexts.
 	if isColumnContext(clause) {
 		for _, col := range columns {
-			colUpper := strings.ToUpper(col.Name)
-			if strings.HasPrefix(colUpper, upper) && colUpper != upper {
-				return col.Name
+			if completes(col.Name, word) {
+				return sqlName(col.Name)
 			}
+		}
+		// The name is complete. A space brings the operators.
+		if slices.ContainsFunc(columns, func(c columnInfo) bool { return strings.EqualFold(c.Name, strings.Trim(word, `"`)) }) {
+			return ""
 		}
 	}
 

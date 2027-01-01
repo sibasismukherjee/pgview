@@ -15,89 +15,63 @@ import (
 // maxCapturedRows limits how many original rows are read before a write.
 const maxCapturedRows = 1000
 
-// anyRows disables the row count check of execAudited.
-const anyRows = -1
-
 // restorePlan says how to undo one INSERT, UPDATE, or DELETE.
 type restorePlan struct {
-	kind    string
-	st      dmlStatement
-	schema  string // resolved through the search path
-	table   string
-	pk      []string // primary key columns
-	columns []string // columns to restore
-	// overriding is set when the table has a GENERATED ALWAYS identity column,
-	// which only accepts explicit values with OVERRIDING SYSTEM VALUE.
-	overriding bool
+	st   dmlStatement
+	kind string
+	rel  *relation
+	// columns are the columns that an UPDATE sets.
+	columns []string
+	// saved holds the original rows. It is filled just before the write.
+	saved *snapshot
 }
 
-func (p *restorePlan) fqTable() string { return pgIdent(p.schema) + "." + pgIdent(p.table) }
-
-// planRestore finds out which table query changes and how to undo the change.
-// The error says why it cannot be undone.
-func (app *App) planRestore(query, kind string) (*restorePlan, error) {
-	if kind == "TRUNCATE" {
-		return nil, errors.New("TRUNCATE is not supported")
+// planRestore finds out which table a statement changes and how to undo the
+// change. The error says why it cannot be undone; the plan may then still name
+// the table.
+func planRestore(s *db.Session, stmt sqlStatement) (*restorePlan, error) {
+	switch {
+	case stmt.kind != "INSERT" && stmt.kind != "UPDATE" && stmt.kind != "DELETE":
+		if stmt.kind == kindTruncate || stmt.kind == "MERGE" {
+			return nil, errors.New(stmt.kind + " is not supported")
+		}
+		return nil, errors.New("only INSERT, UPDATE, and DELETE are supported")
+	case stmt.toks[0].is("EXPLAIN"):
+		return nil, errors.New("EXPLAIN ANALYZE of a write is not supported")
+	case stmt.toks[0].is("WITH"):
+		return nil, errors.New("a write with a WITH clause is not supported")
 	}
-	st, ok := parseDML(query)
+	st, ok := parseDML(stmt.text)
 	switch {
 	case !ok:
 		return nil, errors.New("the statement could not be parsed")
-	case st.multiple:
-		return nil, errors.New("several statements were run at once")
 	case st.upsert:
 		return nil, errors.New("ON CONFLICT DO UPDATE is not supported")
 	}
-
-	p := &restorePlan{kind: kind, st: st}
-	// attgenerated and attidentity do not exist on older servers, so they are
-	// read through jsonb.
-	r, err := app.client.Query(fmt.Sprintf(`
-		SELECT n.nspname, c.relname, a.attname,
-		       COALESCE(to_jsonb(a)->>'attidentity', ''),
-		       COALESCE(to_jsonb(a)->>'attgenerated', ''),
-		       COALESCE(a.attnum = ANY(i.indkey), false)
-		FROM pg_class c
-		JOIN pg_namespace n ON n.oid = c.relnamespace
-		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-		LEFT JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary
-		WHERE c.oid = to_regclass(%s)
-		ORDER BY a.attnum`, pgQuoteLiteral(st.table)))
+	rel, err := loadRelation(s, "to_regclass("+pgQuoteLiteral(st.table)+")")
 	if err != nil {
 		return nil, fmt.Errorf("reading the table definition failed: %w", err)
 	}
-	if len(r.Rows) == 0 {
+	if rel == nil {
 		return nil, fmt.Errorf("table %s was not found", st.table)
 	}
-	p.schema, p.table = r.Rows[0][0], r.Rows[0][1]
-	setsGenerated := false
-	for _, row := range r.Rows {
-		col, identity, generated, isPK := row[2], row[3], row[4], row[5] == "true"
-		if isPK {
-			p.pk = append(p.pk, col)
-		}
-		if kind == "UPDATE" && !slices.Contains(st.set, col) {
-			continue
-		}
-		setsGenerated = setsGenerated || generated != "" || identity == "a"
-		if generated != "" {
-			continue
-		}
-		p.columns = append(p.columns, col)
-		p.overriding = p.overriding || identity == "a"
-	}
 
-	if kind != "DELETE" && len(p.pk) == 0 {
-		return p, fmt.Errorf("%s has no primary key", p.table)
+	p := &restorePlan{st: st, kind: stmt.kind, rel: rel}
+	if p.kind != "DELETE" && len(rel.PK) == 0 {
+		return p, fmt.Errorf("%s has no primary key", rel.Name)
 	}
-	if kind == "UPDATE" {
-		if setsGenerated {
-			return p, errors.New("it sets a generated column")
-		}
-		for _, col := range p.pk {
-			if slices.Contains(st.set, col) {
+	if p.kind == "UPDATE" {
+		for _, c := range rel.Columns {
+			if !slices.Contains(st.set, c.Name) {
+				continue
+			}
+			if c.Generated != "" || c.Identity == "a" {
+				return p, errors.New("it sets a generated column")
+			}
+			if slices.Contains(rel.PK, c.Name) {
 				return p, errors.New("it changes the primary key")
 			}
+			p.columns = append(p.columns, c.Name)
 		}
 	}
 	return p, nil
@@ -113,27 +87,36 @@ func literalList(cols []string) string {
 	return strings.Join(exprs, ", ")
 }
 
-// captureColumns lists the columns to read before an UPDATE or DELETE.
-func (p *restorePlan) captureColumns() []string {
-	cols := slices.Clone(p.columns)
-	if p.kind == "UPDATE" {
-		cols = append(cols, p.pk...)
-	}
-	return cols
-}
-
-// captureSQL returns the query for the rows an UPDATE or DELETE will change.
-func (p *restorePlan) captureSQL() string {
-	sql := "SELECT " + literalList(p.captureColumns()) + " FROM " + p.st.target
+// rowsToChange returns the FROM clause for the rows an UPDATE or DELETE will
+// change.
+func (p *restorePlan) rowsToChange() string {
 	switch {
 	case p.st.from != "" && p.st.where != "":
-		sql += " WHERE EXISTS (SELECT 1 FROM " + p.st.from + " WHERE " + p.st.where + ")"
+		return p.st.target + " WHERE EXISTS (SELECT 1 FROM " + p.st.from + " WHERE " + p.st.where + ")"
 	case p.st.from != "":
-		sql += " WHERE EXISTS (SELECT 1 FROM " + p.st.from + ")"
+		return p.st.target + " WHERE EXISTS (SELECT 1 FROM " + p.st.from + ")"
 	case p.st.where != "":
-		sql += " WHERE " + p.st.where
+		return p.st.target + " WHERE " + p.st.where
 	}
-	return sql + " LIMIT " + strconv.Itoa(maxCapturedRows+1)
+	return p.st.target
+}
+
+// capture reads the rows that the statement will change, including those that
+// it changes through foreign keys.
+func (p *restorePlan) capture(s *db.Session) error {
+	p.saved = newSnapshot(s, p.rel)
+	if p.rel.Kind == "v" {
+		p.saved.warn("%s is a view, so rows that change through foreign keys are not included", p.rel.Name)
+	}
+	if p.kind == "INSERT" {
+		p.saved.warnTriggers(p.rel, p.kind)
+		return nil
+	}
+	rows, err := p.saved.read(p.rel, p.rowsToChange())
+	if err == nil {
+		err = p.saved.change(p.rel, rows, p.kind == "DELETE", p.columns)
+	}
+	return err
 }
 
 // insertSQL returns the INSERT with the new primary keys as extra result
@@ -143,14 +126,14 @@ func (p *restorePlan) insertSQL(query string) string {
 	if p.st.hasReturning {
 		sep = ", "
 	}
-	return query[:p.st.end] + sep + literalList(p.pk)
+	return query[:p.st.end] + sep + literalList(p.rel.PK)
 }
 
 func (p *restorePlan) takeKeys(result *db.QueryResult) []map[string]string {
-	n := len(result.Columns) - len(p.pk)
+	n := len(result.Columns) - len(p.rel.PK)
 	keys := make([]map[string]string, len(result.Rows))
 	for i, row := range result.Rows {
-		keys[i] = rowMap(p.pk, row[n:])
+		keys[i] = rowMap(p.rel.PK, row[n:])
 		result.Rows[i] = row[:n]
 	}
 	result.Columns, result.ColumnOIDs = result.Columns[:n], result.ColumnOIDs[:n]
@@ -168,132 +151,228 @@ func rowMap(cols, vals []string) map[string]string {
 	return m
 }
 
-// execAudited runs query and, in audit mode, logs it and records how to undo
-// it. kind is "UPDATE", "DELETE", "INSERT", "TRUNCATE", or "" for the rest.
-// notUndoable says why a successful change is missing from the restore file.
-// An UPDATE that does not change exactly wantRows rows is rolled back, unless
-// wantRows is anyRows.
-func (app *App) execAudited(query, kind string, wantRows int) (result *db.QueryResult, notUndoable string, err error) {
-	if !app.auditMode || app.auditLogger == nil || app.restoreLogger == nil {
-		_, result, _, err = app.captureAndRun(nil, query, wantRows)
-		return result, "", err
+// execAudited runs the SQL text query and, in audit mode, logs it and records
+// how to undo it. check can reject the number of changed rows, which rolls the
+// write back; it is nil when every number is fine. It only runs for a single
+// statement whose rows can be counted. warning says what the restore file does
+// not cover, or is empty.
+func (app *App) execAudited(s *db.Session, query string, check func(rows int) error) (result *db.QueryResult, warning string, err error) {
+	stmts := splitSQL(query)
+	audited := app.auditMode && app.auditLogger != nil && app.restoreLogger != nil
+	single := len(stmts) == 1 && stmts[0].countable
+	if !single {
+		check = nil
 	}
 
 	var plan *restorePlan
 	var planErr error
-	if kind != "" {
-		plan, planErr = app.planRestore(query, kind)
-	} else if changesDatabase(query) {
-		planErr = errors.New("only INSERT, UPDATE, and DELETE are supported")
+	kind := writeKind(stmts)
+	if audited && kind != "" {
+		if len(stmts) > 1 {
+			planErr = errors.New("several statements were run at once")
+		} else {
+			plan, planErr = app.tryPlan(s, stmts[0])
+		}
 	}
 
-	var rows []map[string]string
+	hadTransaction := s.InTransaction()
+	var keys []map[string]string
 	start := time.Now()
-	switch {
-	case kind == "" || planErr != nil:
-		_, result, start, err = app.captureAndRun(nil, query, wantRows)
-	case kind == "INSERT":
-		if result, err = app.client.Query(plan.insertSQL(query)); err == nil {
-			rows = plan.takeKeys(result)
+	run := func() error {
+		sql := query
+		if planErr == nil && plan != nil {
+			switch err := plan.capture(s); {
+			case errors.Is(err, errTooManyRows):
+				planErr = err
+			case err != nil:
+				// The failed SELECT has aborted the transaction, so the write cannot run.
+				return fmt.Errorf("%s not run, reading the original rows for the restore file failed: %w", kind, err)
+			}
+			if kind == "INSERT" {
+				sql = plan.insertSQL(stmts[0].text)
+			}
 		}
-	default:
-		rows, result, start, err = app.captureAndRun(plan, query, wantRows)
-		if len(rows) > maxCapturedRows {
-			planErr = fmt.Errorf("it affects more than %d rows", maxCapturedRows)
+		start = time.Now()
+		if result, err = s.Query(sql); err != nil {
+			return err
 		}
+		if sql != query {
+			keys = plan.takeKeys(result)
+		}
+		if check != nil {
+			return check(affectedRows(result.Tag))
+		}
+		return nil
+	}
+	if check != nil || (plan != nil && planErr == nil) {
+		if err = inTransaction(s, run); err != nil {
+			result = nil
+		}
+	} else {
+		err = run()
+	}
+	if !audited {
+		return result, "", err
 	}
 
 	rec := audit.Record{Type: auditType(kind), SQL: query, Duration: time.Since(start), Rows: -1, Err: err}
 	rec.Schema, rec.Table = statementTable(query)
-	if plan != nil && plan.table != "" {
-		rec.Schema, rec.Table = plan.schema, plan.table
+	if plan != nil && plan.rel != nil {
+		rec.Schema, rec.Table = plan.rel.Schema, plan.rel.Name
 	}
 	if result != nil {
 		if rec.Rows = len(result.Rows); kind != "" {
 			rec.Rows = affectedRows(result.Tag)
 		}
 	}
+	if errors.Is(err, errNotConfirmed) {
+		rec.Type, rec.Err, rec.AbortReason = audit.StmtAborted, nil, "user cancelled "+kind+" before the commit"
+	}
 	app.logAudit(rec)
 
-	if err != nil {
-		return result, "", err
+	var undo func()
+	if err == nil && kind != "" {
+		undo, warning = app.undoEntry(query, kind, plan, planErr, keys)
 	}
-	if planErr != nil {
-		app.restoreLogger.LogSkipped(query, planErr.Error())
-		return result, planErr.Error(), nil
-	}
-	switch kind {
-	case "UPDATE":
-		app.restoreLogger.LogUpdate(plan.fqTable(), query, plan.pk, plan.columns, rows)
-	case "DELETE":
-		app.restoreLogger.LogDelete(plan.fqTable(), query, plan.columns, plan.overriding, rows)
-	case "INSERT":
-		app.restoreLogger.LogInsert(plan.fqTable(), query, plan.pk, rows)
-	}
-	return result, "", nil
+	app.recordUndo(s, stmts, result, err, hadTransaction, undo)
+	return result, warning, err
 }
 
-// captureAndRun reads the original rows, runs the write, and checks the number
-// of changed rows, all in one transaction. plan is nil when there is nothing to
-// read; without a row count to check either, query runs on its own.
-// started is when the write itself began.
-func (app *App) captureAndRun(plan *restorePlan, query string, wantRows int) (rows []map[string]string, result *db.QueryResult, started time.Time, err error) {
-	started = time.Now()
-	if plan == nil && wantRows == anyRows {
-		result, err = app.client.Query(query)
-		return nil, result, started, err
+// tryPlan is planRestore without an effect on the transaction of the user when
+// a query fails.
+func (app *App) tryPlan(s *db.Session, stmt sqlStatement) (plan *restorePlan, err error) {
+	if !s.InTransaction() {
+		return planRestore(s, stmt)
 	}
-	if _, err = app.client.Query("BEGIN"); err != nil {
-		return nil, nil, started, err
-	}
-	if plan != nil {
-		rows, err = app.captureRows(plan)
-	}
-	if err == nil {
-		started = time.Now()
-		result, err = app.client.Query(query)
-	}
-	if err == nil && wantRows != anyRows {
-		if n := affectedRows(result.Tag); n != wantRows {
-			err = fmt.Errorf("rolled back, it would change %d rows instead of %d", n, wantRows)
+	_ = inTransaction(s, func() error {
+		plan, err = planRestore(s, stmt)
+		return err
+	})
+	return plan, err
+}
+
+// undoEntry returns the function that writes the entry of the restore file for
+// a successful write, and what the entry does not cover.
+func (app *App) undoEntry(query, kind string, plan *restorePlan, planErr error, keys []map[string]string) (write func(), warning string) {
+	log := app.restoreLogger
+	var stmts []string
+	summary := ""
+	if planErr == nil {
+		if kind == "INSERT" {
+			// Later rows can refer to earlier ones.
+			for _, key := range slices.Backward(keys) {
+				stmts = append(stmts, audit.DeleteSQL(plan.rel.fq(), plan.rel.PK, key))
+			}
+			summary = fmt.Sprintf("primary key of %d inserted row(s)", len(keys))
+		} else {
+			stmts, planErr = plan.saved.statements()
+			summary = plan.saved.summary(plan.rel)
 		}
 	}
-	if err != nil {
-		_, _ = app.client.Query("ROLLBACK")
-		return nil, nil, started, err
+	if planErr != nil {
+		reason := planErr.Error()
+		return func() { log.LogSkipped(query, reason) }, notUndoableText(reason)
 	}
-	if _, err = app.client.Query("COMMIT"); err != nil {
-		return nil, nil, started, err
+	if len(stmts) == 0 {
+		return nil, ""
 	}
-	return rows, result, started, nil
+	gaps := plan.saved.warnings
+	if len(gaps) > 0 {
+		warning = incompleteText(strings.Join(gaps, "; "))
+	}
+	return func() { log.LogUndo(query, summary, stmts, gaps) }, warning
 }
 
-func (app *App) captureRows(plan *restorePlan) ([]map[string]string, error) {
-	captured, err := app.client.Query(plan.captureSQL())
+// pendingUndo is an entry for the restore file that waits for the commit of the
+// transaction of the user, or a savepoint between such entries.
+type pendingUndo struct {
+	savepoint string
+	write     func()
+}
+
+// recordUndo follows the transaction of the user, so that the restore file only
+// contains committed changes. undo writes the entry for the statements that
+// just ran, or is nil.
+func (app *App) recordUndo(s *db.Session, stmts []sqlStatement, result *db.QueryResult, err error, open bool, undo func()) {
+	flush := func() {
+		for _, p := range app.pending {
+			if p.write != nil {
+				p.write()
+			}
+		}
+		app.pending = nil
+	}
 	if err != nil {
-		// The failed SELECT has aborted the transaction, so the write cannot run.
-		return nil, fmt.Errorf("%s not run, reading the original rows for the restore file failed: %w", plan.kind, err)
+		if !s.InTransaction() {
+			if len(app.pending) > 0 && s.Closed() {
+				app.restoreLogger.LogSkipped("(transaction)", "the connection was lost, so its last transaction may or may not have been committed")
+			}
+			app.pending = nil // a failed COMMIT rolls back
+		}
+		if len(stmts) > 1 && slices.ContainsFunc(stmts, func(st sqlStatement) bool {
+			command, _, _ := st.txCommand()
+			return command == txCommit
+		}) && writeKind(stmts) != "" {
+			app.restoreLogger.LogSkipped(stmts[0].text+" …", "several statements failed part-way, and the ones before a COMMIT were applied")
+		}
+		return
 	}
-	cols := plan.captureColumns()
-	rows := make([]map[string]string, len(captured.Rows))
-	for i, row := range captured.Rows {
-		rows[i] = rowMap(cols, row)
+	savepointAt := func(name string) int {
+		for i, p := range slices.Backward(app.pending) {
+			if p.write == nil && p.savepoint == name {
+				return i
+			}
+		}
+		return -1
 	}
-	return rows, nil
+	for _, st := range stmts {
+		if st.kind != "" && undo != nil {
+			if app.pending = append(app.pending, pendingUndo{write: undo}); !open {
+				flush()
+			}
+			undo = nil // one entry for the whole text
+		}
+		switch command, name, chain := st.txCommand(); command {
+		case txBegin:
+			open = true
+		case txCommit:
+			if len(stmts) == 1 && result != nil && result.Tag == txRollback {
+				app.pending = nil // the transaction had failed
+			}
+			flush()
+			open = chain
+		case txRollback:
+			app.pending = nil
+			open = chain
+		case txSavepoint:
+			app.pending = append(app.pending, pendingUndo{savepoint: name})
+		case txRollbackTo:
+			if i := savepointAt(name); i >= 0 {
+				app.pending = app.pending[:i+1]
+			}
+		case txRelease:
+			if i := savepointAt(name); i >= 0 {
+				// Releases the savepoints after it, too.
+				app.pending = append(app.pending[:i:i], slices.DeleteFunc(slices.Clone(app.pending[i:]), func(p pendingUndo) bool {
+					return p.write == nil
+				})...)
+			}
+		}
+	}
+	if !s.InTransaction() && len(app.pending) > 0 {
+		app.restoreLogger.LogSkipped(stmts[len(stmts)-1].text, "pgview does not know whether the changes of this transaction were committed")
+		app.pending = nil
+	}
 }
 
 func auditType(kind string) audit.StmtType {
 	switch kind {
-	case "UPDATE":
-		return audit.StmtUpdate
-	case "DELETE":
-		return audit.StmtDelete
-	case "INSERT":
-		return audit.StmtInsert
-	case "TRUNCATE":
+	case "":
+		return audit.StmtSelect
+	case kindTruncate:
 		return audit.StmtDDL
 	}
-	return audit.StmtSelect
+	return audit.StmtType(kind)
 }
 
 // affectedRows reads the row count from a command tag such as "INSERT 0 3".
@@ -307,5 +386,11 @@ func affectedRows(tag string) int {
 
 // notUndoableText is the footer message for a change without restore SQL.
 func notUndoableText(reason string) string {
-	return fmt.Sprintf("[#dcdcaa]● AUDIT: this change cannot be undone with the restore file: %s[-]", reason)
+	return "this change cannot be undone with the restore file: " + reason
+}
+
+// incompleteText is the footer message for a change that the restore SQL only
+// covers in part.
+func incompleteText(reason string) string {
+	return "the restore file may not cover everything: " + reason
 }

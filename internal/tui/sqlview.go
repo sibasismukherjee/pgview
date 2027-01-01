@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
@@ -22,103 +25,127 @@ type templateItem struct {
 }
 
 // buildSQLTemplates generates pre-filled SQL templates for a table using its columns.
-// schema and table are unquoted identifiers; pkCol is the first primary key column name
-// (unquoted). If cols is empty or schema/table are blank, generic placeholders are used.
-func buildSQLTemplates(schema, table string, cols []columnInfo, pkCol string) []templateItem {
+// schema, table, and pk (the primary key columns) are unquoted identifiers. If cols
+// is empty or schema/table are blank, generic placeholders are used.
+func buildSQLTemplates(schema, table string, cols []columnInfo, pk []string) []templateItem {
 	// Quoted identifiers for SQL generation.
 	fq := pgIdent(schema) + "." + pgIdent(table)
 	if schema == "" || table == "" {
 		fq = "schema.table"
 	}
-
-	pk := pgIdent(pkCol)
-	if pkCol == "" {
-		pk = "id"
+	if len(cols) == 0 {
+		cols = []columnInfo{{Name: "col1"}, {Name: "col2"}}
+	}
+	isPK := func(c columnInfo) bool { return slices.Contains(pk, c.Name) }
+	idents := func(cols []columnInfo) []string {
+		names := make([]string, len(cols))
+		for i, c := range cols {
+			names[i] = pgIdent(c.Name)
+		}
+		return names
+	}
+	// without returns the columns for which drop is false.
+	without := func(drop func(columnInfo) bool) []columnInfo {
+		return slices.DeleteFunc(slices.Clone(cols), drop)
+	}
+	values := func(cols []columnInfo) string {
+		vals := make([]string, len(cols))
+		for i, c := range cols {
+			if vals[i] = "''"; c.Default {
+				vals[i] = "DEFAULT"
+			}
+		}
+		return strings.Join(vals, ", ")
+	}
+	assignments := func(cols []columnInfo, value func(ident string) string) string {
+		sets := make([]string, len(cols))
+		for i, name := range idents(cols) {
+			sets[i] = name + " = " + value(name)
+		}
+		return strings.Join(sets, ",\n    ")
 	}
 
-	// Column name list for SELECT / INSERT / UPDATE.
-	var colIdents []string
-	for _, c := range cols {
-		colIdents = append(colIdents, pgIdent(c.Name))
+	// Without a primary key, the first column stands in for it. That can match
+	// several rows, so the write templates say so.
+	key, warning := pk, ""
+	if len(key) == 0 {
+		key = []string{cols[0].Name}
+		warning = "-- no primary key: check which rows this matches\n"
 	}
-	if len(colIdents) == 0 {
-		colIdents = []string{"col1", "col2"}
+	conds := make([]string, len(key))
+	for i, name := range key {
+		conds[i] = pgIdent(name) + " = "
+	}
+	where := strings.Join(conds, "\n  AND ")
+
+	settable := without(func(c columnInfo) bool { return c.Always != "" || slices.Contains(key, c.Name) })
+	if len(settable) == 0 {
+		settable = without(func(c columnInfo) bool { return c.Always != "" })
+	}
+	if len(settable) == 0 {
+		settable = cols
+	}
+	inserted := without(func(c columnInfo) bool { return c.FilledIn })
+	insert := fmt.Sprintf("INSERT INTO %s\n  (%s)\nVALUES\n  (%s)",
+		fq, strings.Join(idents(inserted), ", "), values(inserted))
+	if len(inserted) == 0 {
+		insert = fmt.Sprintf("INSERT INTO %s\nDEFAULT VALUES", fq)
 	}
 
-	colList := strings.Join(colIdents, ", ")
-
-	// Non-PK columns (for UPDATE SET and INSERT).
-	var nonPKIdents []string
-	for _, c := range cols {
-		if !strings.EqualFold(c.Name, pkCol) {
-			nonPKIdents = append(nonPKIdents, pgIdent(c.Name))
+	// An UPSERT needs the key, also when the database usually fills it in.
+	upserted := without(func(c columnInfo) bool { return c.Always == "GENERATED" || c.FilledIn && !isPK(c) })
+	updated := slices.DeleteFunc(slices.Clone(upserted), isPK)
+	overriding, conflict := "", "DO NOTHING"
+	if slices.ContainsFunc(upserted, func(c columnInfo) bool { return c.Always == "IDENTITY" }) {
+		overriding = "OVERRIDING SYSTEM VALUE\n"
+	}
+	for i, c := range upserted {
+		upserted[i].Default = c.Default && !isPK(c)
+	}
+	if len(pk) > 0 {
+		keyIdents := make([]string, len(pk))
+		for i, name := range pk {
+			keyIdents[i] = pgIdent(name)
+		}
+		conflict = "(" + strings.Join(keyIdents, ", ") + ") DO NOTHING"
+		if len(updated) > 0 {
+			conflict = fmt.Sprintf("(%s) DO UPDATE\n  SET\n    %s", strings.Join(keyIdents, ", "),
+				assignments(updated, func(ident string) string { return "EXCLUDED." + ident }))
 		}
 	}
-	if len(nonPKIdents) == 0 {
-		nonPKIdents = colIdents
-	}
 
-	// VALUES placeholders for INSERT.
-	vals := make([]string, len(nonPKIdents))
-	for i := range vals {
-		vals[i] = "''"
-	}
-	valList := strings.Join(vals, ", ")
-
-	// SET clause for UPDATE.
-	setClauses := make([]string, len(nonPKIdents))
-	for i, c := range nonPKIdents {
-		setClauses[i] = c + " = ''"
-	}
-	setClause := strings.Join(setClauses, ",\n    ")
-
-	// EXCLUDED SET for UPSERT.
-	excludedClauses := make([]string, len(nonPKIdents))
-	for i, c := range nonPKIdents {
-		excludedClauses[i] = c + " = EXCLUDED." + c
-	}
-	excludedClause := strings.Join(excludedClauses, ",\n    ")
-
-	// Index name and first non-PK column for CREATE INDEX.
-	idxCol := nonPKIdents[0]
-	idxColRaw := strings.Trim(idxCol, `"`)
-	idxName := "idx_" + table + "_" + idxColRaw
+	// Index name and first non-PK column for CREATE INDEX and DROP COLUMN.
+	other := settable[0].Name
+	idxName := "idx_" + table + "_" + other
 	if table == "" {
 		idxName = "idx_table_col1"
 	}
-
-	// Drop column: first non-PK.
-	dropCol := nonPKIdents[0]
 
 	return []templateItem{
 		// ── Query ──────────────────────────────────────────────────────────
 		{label: " ── Query ─────────────────", isHeader: true},
 		{label: "  SELECT *", sql: fmt.Sprintf("SELECT *\nFROM %s\nLIMIT 100", fq)},
-		{label: "  SELECT cols", sql: fmt.Sprintf("SELECT %s\nFROM %s", colList, fq)},
-		{label: "  SELECT WHERE", sql: fmt.Sprintf("SELECT *\nFROM %s\nWHERE %s = ", fq, pk)},
+		{label: "  SELECT cols", sql: fmt.Sprintf("SELECT %s\nFROM %s", strings.Join(idents(cols), ", "), fq)},
+		{label: "  SELECT WHERE", sql: fmt.Sprintf("SELECT *\nFROM %s\nWHERE %s", fq, where)},
 		{label: "  COUNT", sql: fmt.Sprintf("SELECT COUNT(*)\nFROM %s", fq)},
 
 		// ── Write ──────────────────────────────────────────────────────────
 		{label: " ── Write ─────────────────", isHeader: true},
-		{label: "  INSERT", sql: fmt.Sprintf(
-			"INSERT INTO %s\n  (%s)\nVALUES\n  (%s)",
-			fq, strings.Join(nonPKIdents, ", "), valList)},
-		{label: "  UPDATE", sql: fmt.Sprintf(
-			"UPDATE %s\nSET\n    %s\nWHERE %s = ",
-			fq, setClause, pk)},
-		{label: "  DELETE", sql: fmt.Sprintf("DELETE FROM %s\nWHERE %s = ", fq, pk)},
-		{label: "  UPSERT", sql: fmt.Sprintf(
-			"INSERT INTO %s\n  (%s)\nVALUES\n  (%s)\nON CONFLICT (%s) DO UPDATE\n  SET\n    %s",
-			fq, strings.Join(nonPKIdents, ", "), valList, pk, excludedClause)},
+		{label: "  INSERT", sql: insert},
+		{label: "  UPDATE", sql: fmt.Sprintf("%sUPDATE %s\nSET\n    %s\nWHERE %s",
+			warning, fq, assignments(settable, func(string) string { return "''" }), where)},
+		{label: "  DELETE", sql: fmt.Sprintf("%sDELETE FROM %s\nWHERE %s", warning, fq, where)},
+		{label: "  UPSERT", sql: fmt.Sprintf("INSERT INTO %s\n  (%s)\n%sVALUES\n  (%s)\nON CONFLICT %s",
+			fq, strings.Join(idents(upserted), ", "), overriding, values(upserted), conflict)},
 
 		// ── DDL ────────────────────────────────────────────────────────────
 		{label: " ── DDL ───────────────────", isHeader: true},
 		{label: "  ADD COLUMN", sql: fmt.Sprintf(
 			"ALTER TABLE %s\n  ADD COLUMN new_column text", fq)},
 		{label: "  DROP COLUMN", sql: fmt.Sprintf(
-			"ALTER TABLE %s\n  DROP COLUMN %s", fq, dropCol)},
+			"ALTER TABLE %s\n  DROP COLUMN %s", fq, pgIdent(other))},
 		{label: "  CREATE INDEX", sql: fmt.Sprintf(
-			"CREATE INDEX %s\n  ON %s (%s)", pgIdent(idxName), fq, idxCol)},
+			"CREATE INDEX %s\n  ON %s (%s)", pgIdent(idxName), fq, pgIdent(other))},
 		{label: "  ANALYZE", sql: fmt.Sprintf("ANALYZE %s", fq)},
 		{label: "  TRUNCATE", sql: fmt.Sprintf("TRUNCATE TABLE %s", fq)},
 	}
@@ -133,23 +160,11 @@ func splitTable(s string) (schema, table string) {
 	return "public", s
 }
 
-// firstPK returns the first primary-key column name from a comma-separated pkCols
-// string (as returned by TableInfo). Falls back to the first column name, then "id".
-func firstPK(pkCols string, cols []columnInfo) string {
-	if pkCols != "" {
-		return strings.TrimSpace(strings.SplitN(pkCols, ",", 2)[0])
-	}
-	if len(cols) > 0 {
-		return cols[0].Name
-	}
-	return "id"
-}
-
 // sqlPreview returns a single-line truncated preview of a SQL string.
 func sqlPreview(sql string, maxLen int) string {
 	s := strings.Join(strings.Fields(sql), " ")
-	if len(s) > maxLen {
-		return s[:maxLen-1] + "…"
+	if runes := []rune(s); len(runes) > maxLen {
+		return string(runes[:maxLen-1]) + "…"
 	}
 	return s
 }
@@ -201,7 +216,7 @@ func (app *App) openSQL(sql string) {
 	} else {
 		for i, q := range app.sqlHistory {
 			historyTable.SetCell(i+1, 0,
-				tview.NewTableCell(" "+sqlPreview(q, 30)).
+				tview.NewTableCell(" "+tview.Escape(sqlPreview(q, 30))).
 					SetTextColor(tcell.ColorWhite))
 		}
 	}
@@ -223,13 +238,16 @@ func (app *App) openSQL(sql string) {
 
 	// Fetch all table names once; completion uses them without hitting the DB
 	// on every keystroke.
-	var tableNames []string
+	var tableNames []string         // as written in SQL
+	schemaOf := map[string]string{} // for a table without schema
 	if app.client != nil {
 		if result, err := app.client.ListTables(); err == nil {
 			for _, row := range result.Rows {
 				if len(row) >= 2 {
-					tableNames = append(tableNames, row[1])
-					tableNames = append(tableNames, row[0]+"."+row[1])
+					tableNames = append(tableNames, sqlName(row[1]), sqlName(row[0])+"."+sqlName(row[1]))
+					if schemaOf[row[1]] == "" || row[0] == "public" {
+						schemaOf[row[1]] = row[0]
+					}
 				}
 			}
 		}
@@ -240,45 +258,39 @@ func (app *App) openSQL(sql string) {
 	columnCache := make(map[string][]columnInfo)
 
 	fetchColumns := func(tbl string) []columnInfo {
-		key := strings.ToLower(tbl)
-		if cols, ok := columnCache[key]; ok {
+		if cols, ok := columnCache[tbl]; ok {
 			return cols
 		}
 		if app.client == nil {
-			columnCache[key] = nil
 			return nil
 		}
-		schema, table := "public", tbl
-		if parts := strings.SplitN(tbl, ".", 2); len(parts) == 2 {
+		schema, table := schemaOf[tbl], tbl
+		if parts := strings.SplitN(tbl, ".", 2); schema == "" && len(parts) == 2 {
 			schema, table = parts[0], parts[1]
 		}
-		result, err := app.client.DescribeTable(schema, table)
-		if err != nil || result == nil {
-			columnCache[key] = nil
-			return nil
-		}
-		cols := make([]columnInfo, 0, len(result.Rows))
-		for _, row := range result.Rows {
-			if len(row) >= 2 {
-				col := columnInfo{Name: row[0], DataType: row[1]}
-				if len(row) >= 6 {
-					col.UdtName = row[5] // udt_name: "_text", "_jsonb", etc. for arrays
-				}
-				cols = append(cols, col)
+		var cols []columnInfo
+		if result, err := app.client.DescribeTable(schema, table); err == nil {
+			for _, row := range result.Rows {
+				cols = append(cols, columnInfo{
+					Name: row[0], DataType: row[1], UdtName: row[5], // udt_name: "_text", "_jsonb", etc. for arrays
+					Default: row[4] != "", FilledIn: row[6] == "YES", Always: row[7],
+				})
 			}
 		}
-		columnCache[key] = cols
+		columnCache[tbl] = cols
 		return cols
 	}
 
 	// Populate templates now that fetchColumns is available.
 	// The input capture is set later, after updateHint is defined.
 	tplCols := fetchColumns(app.curTable)
-	var tplPKCols string
-	if app.client != nil && table != "" {
-		_, tplPKCols, _ = app.client.TableInfo(schema, table)
+	var tplPK []string
+	if app.client != nil && app.curTable != "" {
+		if info, err := app.client.TableInfo(schema, table); err == nil {
+			tplPK = info.PK
+		}
 	}
-	tplItems := buildSQLTemplates(schema, table, tplCols, firstPK(tplPKCols, tplCols))
+	tplItems := buildSQLTemplates(schema, table, tplCols, tplPK)
 	for i, item := range tplItems {
 		cell := tview.NewTableCell(item.label)
 		if item.isHeader {
@@ -296,6 +308,9 @@ func (app *App) openSQL(sql string) {
 		prevToken := prevTokenAtCursor(text, wordStart)
 
 		fromTables := extractTables(text)
+		if len(fromTables) == 0 && app.curTable != "" {
+			fromTables = []string{app.curTable}
+		}
 		var allColumns []columnInfo
 		for _, tbl := range fromTables {
 			allColumns = append(allColumns, fetchColumns(tbl)...)
@@ -305,29 +320,31 @@ func (app *App) openSQL(sql string) {
 		return
 	}
 
-	// hintCompletion is the suggestion currently shown in the footer.
-	// The Tab handler reads it; updateHint writes it.
-	var hintCompletion string
+	// The cursor as a byte offset. GetCursor counts screen cells, which differ
+	// from bytes for most characters outside ASCII.
+	cursor := func() int {
+		_, _, pos := editor.GetSelection()
+		return pos
+	}
 
-	// updateHint recomputes the best completion for the word at the cursor
-	// and shows it in the footer. Called on every text change.
+	// updateHint shows the best completion for the word at the cursor in the
+	// footer.
 	updateHint := func() {
-		text := editor.GetText()
-		r, c, _, _ := editor.GetCursor()
-		pos := cursorByteOffset(text, r, c)
-
-		word, _, completion := computeCompletion(text, pos)
-		hintCompletion = completion
+		word, _, completion := computeCompletion(editor.GetText(), cursor())
 		if completion == "" {
 			app.setFooter("")
 			return
 		}
 		// Show the typed prefix dimmed and the completion suffix in white.
-		suffix := completion[len(word):]
-		app.setFooter(fmt.Sprintf(" [#6a6a6a]%s[white]%s[-]", word, suffix))
+		if len(completion) >= len(word) && strings.EqualFold(completion[:len(word)], word) {
+			app.setFooter(fmt.Sprintf(" [#6a6a6a]%s[white]%s[-]", tview.Escape(word), tview.Escape(completion[len(word):])))
+		} else { // the name gets quotes
+			app.setFooter(" [white]" + tview.Escape(completion) + "[-]")
+		}
 	}
 
-	editor.SetChangedFunc(updateHint)
+	// A change is reported before the cursor has moved, so wait for that.
+	editor.SetMovedFunc(updateHint)
 
 	// ── Templates panel input capture ─────────────────────────────────────
 	templatesTable.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
@@ -381,8 +398,12 @@ func (app *App) openSQL(sql string) {
 		switch {
 		case event.Key() == tcell.KeyCtrlE:
 			query := strings.TrimSpace(editor.GetText())
-			app.pages.RemovePage(pageSQLEditor)
-			app.executeWithGuards(query)
+			if query == "" {
+				app.pages.RemovePage(pageSQLEditor)
+				app.switchPage(app.currentContentPage())
+				return nil
+			}
+			app.executeWithGuards(query, false)
 			return nil
 		case event.Key() == tcell.KeyEscape:
 			app.pages.RemovePage(pageSQLEditor)
@@ -421,24 +442,12 @@ func (app *App) openSQL(sql string) {
 			return nil
 		case event.Key() == tcell.KeyCtrlL:
 			editor.SetText("", false)
-			hintCompletion = ""
 			app.setFooter("")
 			return nil
 		case event.Key() == tcell.KeyTab:
-			// Recompute at Tab-press time so replacement is always correct
-			// regardless of whether hintCompletion is stale.
-			text := editor.GetText()
-			r, c, _, _ := editor.GetCursor()
-			pos := cursorByteOffset(text, r, c)
-			word, start, completion := computeCompletion(text, pos)
-
-			// Prefer the cached hint if it still matches the current word.
-			if hintCompletion != "" && strings.HasPrefix(strings.ToUpper(hintCompletion), strings.ToUpper(word)) {
-				completion = hintCompletion
-			}
-			if completion != "" {
+			text, pos := editor.GetText(), cursor()
+			if _, start, completion := computeCompletion(text, pos); completion != "" {
 				editor.Replace(start, pos, completion)
-				hintCompletion = ""
 				app.setFooter("")
 			}
 			return nil
@@ -447,13 +456,12 @@ func (app *App) openSQL(sql string) {
 	})
 }
 
-// doRunSQL is the universal post-guard executor called by executeWithGuards (confirm.go).
-// kind is "UPDATE", "DELETE", "INSERT", "TRUNCATE", or "" for reads.
-func (app *App) doRunSQL(query, kind string) {
-	if query == "" {
-		app.switchPage(app.currentContentPage())
-		return
-	}
+// doRunSQL runs a query without asking and shows the result.
+func (app *App) doRunSQL(query string) { app.runSQL(query, false, false) }
+
+// runSQL runs a query of the user in the background and shows the result. With
+// guard, writes are confirmed first, see executeWithGuards.
+func (app *App) runSQL(query string, guard, again bool) {
 	// Prepend to history (no consecutive duplicates; cap at 50).
 	if len(app.sqlHistory) == 0 || app.sqlHistory[0] != query {
 		app.sqlHistory = append([]string{query}, app.sqlHistory...)
@@ -461,30 +469,66 @@ func (app *App) doRunSQL(query, kind string) {
 			app.sqlHistory = app.sqlHistory[:50]
 		}
 	}
-	app.lastSQL = query
-	app.exportSQL = query
-	app.setFooter("[#4ec9b0]Running…[-]")
-	app.tv.ForceDraw()
 
-	result, notUndoable, err := app.execAudited(query, kind, anyRows)
-	app.showSQLResult(result, err)
+	stmts := splitSQL(query)
+	kind := writeKind(stmts)
 
-	// Persist DML summary in the lastDMLBar for all views.
-	if kind != "" {
-		tag := ""
-		if result != nil {
-			tag = result.Tag
+	var result *db.QueryResult
+	var warning string
+	var err error
+	asked := false // the user said no before anything ran
+	app.runInBackground("Running", func(stop context.Context) {
+		err = app.client.Exclusive(stop, func(s *db.Session) error {
+			var check func(int) error
+			if guard {
+				var ok bool
+				if check, ok = app.confirmWrite(s, query, stmts, again); !ok {
+					asked = true
+					app.logAbortedDML(kind, query)
+					return errNotConfirmed
+				}
+			}
+			var err error
+			result, warning, err = app.execAudited(s, query, check)
+			return err
+		})
+	}, func() {
+		// Without a result, the editor stays open with the query.
+		switch {
+		case errors.Is(err, errNotConfirmed) && asked:
+			app.setFooter("[#dcdcaa]DML cancelled, nothing was run[-]")
+			return
+		case errors.Is(err, errNotConfirmed):
+			app.setFooter("[#dcdcaa]DML cancelled, its changes were rolled back[-]")
+			return
+		case errors.Is(err, db.ErrCancelled):
+			app.setFooter("[#dcdcaa]Cancelled[-]")
+			return
 		}
-		app.setLastDML(kind, query, tag, err)
-	}
+		app.pages.RemovePage(pageSQLEditor)
+		app.lastSQL = query
+		app.showSQLResult(result, err)
 
-	// Last, because showing the result clears the footer.
-	if notUndoable != "" {
-		app.setFooter(notUndoableText(notUndoable))
-	}
+		// Persist DML summary in the lastDMLBar for all views.
+		if kind != "" && kind != kindDDL {
+			tag := ""
+			if result != nil {
+				tag = result.Tag
+			}
+			app.setLastDML(kind, query, tag, err)
+		}
+		if warning != "" {
+			app.auditWarning(warning)
+		}
+	})
 }
 
-// logAbortedDML is called by the confirm modal's onAbort callback.
+// auditWarning says in the footer what the restore file does not cover.
+func (app *App) auditWarning(text string) {
+	app.setFooter("[#dcdcaa]● AUDIT: " + tview.Escape(text) + "[-]")
+}
+
+// logAbortedDML logs a write that the user did not confirm.
 func (app *App) logAbortedDML(kind, query string) {
 	schema, table := statementTable(query)
 	app.logAudit(audit.Record{
@@ -528,6 +572,7 @@ func sqlBarHeight(sql string) int {
 func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	app.ensureDataPage()
 	app.dataIsTable = false
+	app.sqlResult = result // what an export writes
 
 	t := app.dataWidget
 	t.Clear()
@@ -538,7 +583,7 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	app.dataPageFlex.ResizeItem(app.chipsView, 0, 0)
 
 	if err != nil {
-		t.SetCell(0, 0, errCell(fmt.Sprintf("error: %v", err)))
+		t.SetCell(0, 0, errCell("error: "+tview.Escape(err.Error())))
 		app.setHeader("SQL Result", "[#f44747]error[-]")
 		app.switchPage(pageData)
 		app.setTooltip(hotkeysData)
@@ -546,24 +591,13 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 		return
 	}
 
-	for col, name := range result.Columns {
-		t.SetCell(0, col, app.headerCell(col, name))
-	}
-	for row, r := range result.Rows {
-		for col, v := range r {
-			var oid uint32
-			if col < len(result.ColumnOIDs) {
-				oid = result.ColumnOIDs[col]
-			}
-			t.SetCell(row+1, col, typedCell(v, oid).SetReference(v))
-		}
-	}
+	app.fillGrid(result)
 	if len(result.Rows) == 0 {
 		tag := result.Tag
 		if tag == "" {
 			tag = "0 rows"
 		}
-		t.SetCell(1, 0, tview.NewTableCell(" "+tag).SetTextColor(colOK).SetSelectable(false))
+		t.SetCell(1, 0, tview.NewTableCell(" "+tview.Escape(tag)).SetTextColor(colOK).SetSelectable(false))
 	}
 
 	app.setHeader("SQL Result", "")

@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,10 +24,44 @@ func writeConfigFile(t *testing.T, content string) (cleanup func()) {
 	return func() {}
 }
 
+func mustLoadConfig(t *testing.T) Config {
+	t.Helper()
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// A setting that cannot be used must not be replaced by another one silently.
+func TestLoadConfigErrors(t *testing.T) {
+	for content, want := range map[string]string{
+		"query_timeout: soon\n":               "line 1: ",
+		"\ndml_confirm_threshold: 1O\n":       `line 2: dml_confirm_threshold "1O" is not a whole number`,
+		"dml_confirm_treshold: 5\n":           `unknown setting "dml_confirm_treshold"`,
+		"some_other_key: 99\n":                "unknown setting",
+		"dml_confirm_threshold 5\n":           "not in the form key: value",
+		"dml_confirm_threshold:5\n":           "not in the form key: value",
+		"audit_dir: /x\n  - dml: [unclosed\n": "line 2",
+	} {
+		writeConfigFile(t, content)
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", content, err, want)
+		}
+	}
+}
+
+func TestLoadConfigValues(t *testing.T) {
+	writeConfigFile(t, "\ufeff---\n# comment\r\ndml_confirm_threshold: '-1' # always\r\nquery_timeout:\naudit_dir: \"/logs/a#b\"\n")
+	if cfg := mustLoadConfig(t); cfg.DMLConfirmThreshold != -1 || cfg.QueryTimeout != time.Minute || cfg.AuditDir != "/logs/a#b" {
+		t.Errorf("config = %+v", cfg)
+	}
+}
+
 func TestLoadConfigDefault(t *testing.T) {
 	dir := t.TempDir()
 	setTestHome(t, dir)
-	cfg := LoadConfig()
+	cfg := mustLoadConfig(t)
 	if cfg.DMLConfirmThreshold != defaultConfirmThreshold {
 		t.Errorf("DMLConfirmThreshold: got %d, want %d", cfg.DMLConfirmThreshold, defaultConfirmThreshold)
 	}
@@ -37,42 +72,42 @@ func TestLoadConfigDefault(t *testing.T) {
 
 func TestLoadConfigCustomThreshold(t *testing.T) {
 	writeConfigFile(t, "dml_confirm_threshold: 100\n")
-	if got := LoadConfig().DMLConfirmThreshold; got != 100 {
+	if got := mustLoadConfig(t).DMLConfirmThreshold; got != 100 {
 		t.Errorf("got %d, want 100", got)
 	}
 }
 
 func TestLoadConfigDisabled(t *testing.T) {
 	writeConfigFile(t, "dml_confirm_threshold: 0\n")
-	if got := LoadConfig().DMLConfirmThreshold; got != 0 {
+	if got := mustLoadConfig(t).DMLConfirmThreshold; got != 0 {
 		t.Errorf("got %d, want 0", got)
 	}
 }
 
 func TestLoadConfigAlwaysConfirm(t *testing.T) {
 	writeConfigFile(t, "dml_confirm_threshold: -1\n")
-	if got := LoadConfig().DMLConfirmThreshold; got != -1 {
+	if got := mustLoadConfig(t).DMLConfirmThreshold; got != -1 {
 		t.Errorf("got %d, want -1", got)
 	}
 }
 
 func TestLoadConfigInlineComment(t *testing.T) {
 	writeConfigFile(t, "dml_confirm_threshold: 25 # rows\n")
-	if got := LoadConfig().DMLConfirmThreshold; got != 25 {
+	if got := mustLoadConfig(t).DMLConfirmThreshold; got != 25 {
 		t.Errorf("got %d, want 25", got)
 	}
 }
 
 func TestLoadConfigMissingKey(t *testing.T) {
-	writeConfigFile(t, "# just a comment\nsome_other_key: 99\n")
-	if got := LoadConfig().DMLConfirmThreshold; got != defaultConfirmThreshold {
+	writeConfigFile(t, "# just a comment\nquery_timeout: 5s\n")
+	if got := mustLoadConfig(t).DMLConfirmThreshold; got != defaultConfirmThreshold {
 		t.Errorf("got %d, want %d", got, defaultConfirmThreshold)
 	}
 }
 
 func TestLoadConfigAuditDir(t *testing.T) {
 	writeConfigFile(t, "audit_dir: /var/log/pgview\n")
-	if got := LoadConfig().AuditDir; got != "/var/log/pgview" {
+	if got := mustLoadConfig(t).AuditDir; got != "/var/log/pgview" {
 		t.Errorf("got %q, want /var/log/pgview", got)
 	}
 }
@@ -81,7 +116,7 @@ func TestLoadConfigAuditDirTilde(t *testing.T) {
 	writeConfigFile(t, "audit_dir: ~/audit-logs\n")
 	// The home directory was set by writeConfigFile; resolve it the same way LoadConfig does.
 	home, _ := os.UserHomeDir()
-	cfg := LoadConfig()
+	cfg := mustLoadConfig(t)
 	want := filepath.Join(home, "audit-logs")
 	if cfg.AuditDir != want {
 		t.Errorf("got %q, want %q", cfg.AuditDir, want)
@@ -90,7 +125,7 @@ func TestLoadConfigAuditDirTilde(t *testing.T) {
 
 func TestLoadConfigAuditDirInlineComment(t *testing.T) {
 	writeConfigFile(t, "audit_dir: /tmp/pgview-logs # custom path\n")
-	if got := LoadConfig().AuditDir; got != "/tmp/pgview-logs" {
+	if got := mustLoadConfig(t).AuditDir; got != "/tmp/pgview-logs" {
 		t.Errorf("got %q, want /tmp/pgview-logs", got)
 	}
 }
@@ -101,10 +136,9 @@ func TestLoadConfigQueryTimeout(t *testing.T) {
 		"query_timeout: 5m # reports\n": 5 * time.Minute,
 		"query_timeout: 90\n":           90 * time.Second,
 		"query_timeout: 0\n":            0,
-		"query_timeout: soon\n":         time.Minute, // invalid: keep the guard
 	} {
 		writeConfigFile(t, content)
-		if got := LoadConfig().QueryTimeout; got != want {
+		if got := mustLoadConfig(t).QueryTimeout; got != want {
 			t.Errorf("%q: got %v, want %v", content, got, want)
 		}
 	}
