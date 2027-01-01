@@ -112,7 +112,7 @@ func (app *App) loadTableList() {
 		return
 	}
 
-	filter := strings.ToLower(app.dataFilter)
+	filter := strings.ToLower(app.grid.filter)
 	row := 1
 	for _, r := range result.Rows {
 		if len(r) < 2 {
@@ -145,8 +145,7 @@ func (app *App) tableEnter() {
 		return
 	}
 	app.curTable = schema + "." + table
-	app.dataOffset = 0
-	app.dataFilter = ""
+	app.resetGrid()
 	app.showData()
 }
 

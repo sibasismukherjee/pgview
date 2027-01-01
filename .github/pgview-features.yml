@@ -26,9 +26,25 @@ features:
     description: "Filter rows with col=val, col=%sub%, comparisons, or free text. Array and JSONB columns match element-wise."
     key: "/"
 
+  - name: "Filter Builder"
+    description: "Build a filter for the current column: pick an operator and type a value. Active filters are listed above the rows and combine with the filter DSL."
+    key: "F"
+
+  - name: "Multi-Column Sort"
+    description: "Sort by the current column with one key and add up to three levels. Headers show direction and order, and exports keep it."
+    key: "s / S"
+
   - name: "SQL Editor"
     description: "Full-screen editor with schema-aware Tab completion — type-matched operators, table names in FROM/JOIN, column names in SELECT/WHERE."
     key: "Ctrl+E"
+
+  - name: "Query Plans"
+    description: "See the plan of a query without running it, or measure it with EXPLAIN ANALYZE. Scan types are coloured and slow steps marked. Never analyzes statements that change data."
+    key: "Ctrl+X"
+
+  - name: "Query Bookmarks"
+    description: "Save the query in the editor under a name and find it again with a fuzzy search, on any connection."
+    key: "Ctrl+P"
 
   - name: "SQL Templates"
     description: "Side panel of pre-filled Query, Write, and DDL templates built from the current table's real column and PK names."
@@ -69,5 +85,5 @@ features:
     key: "Ctrl+E"
 
   - name: "Clipboard Copy"
-    description: "Press y on any cell to copy its raw value to the clipboard. Works in the data grid and row viewer. Auto-detects tmux and uses the tmux paste buffer when inside a tmux session."
+    description: "Press y to copy the raw value in the current column to the clipboard. Works in the data grid and row viewer. Auto-detects tmux and uses the tmux paste buffer when inside a tmux session."
     key: "y"

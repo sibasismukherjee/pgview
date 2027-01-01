@@ -6,10 +6,27 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ## [Unreleased]
 
+### Added
+
+- Query plans: `Ctrl+X` in the SQL editor shows the plan without running the query, and `a` runs it with `EXPLAIN (ANALYZE, BUFFERS)`. Scan types are coloured and slow steps are marked. `ANALYZE` is refused for statements that change data ([#12](https://github.com/sibasismukherjee/pgview/issues/12))
+- Bookmarks: `Ctrl+S` in the SQL editor saves the query under a name, and `Ctrl+P` searches, loads, and deletes saved queries. They are stored in `~/.pgview/bookmarks.json` ([#15](https://github.com/sibasismukherjee/pgview/issues/15))
+- Filter builder: `F` in the data view builds a filter for the current column. Filters are listed above the rows and combined with the `/` filter ([#17](https://github.com/sibasismukherjee/pgview/issues/17))
+- Sorting: `s` sorts by the current column, and `S` adds it as a further sort level, up to three. Exports keep the order ([#21](https://github.com/sibasismukherjee/pgview/issues/21))
+- `c` in the data view clears all filters and the sort order
+- A current column in the data view, highlighted in the header. Choose it with `←` / `→` or a click on the header
+
 ### Changed
 
+- `y` in the data view copies the value in the current column. Before, it always copied the first column
+- `←` / `→` in the data view move the current column instead of only scrolling
+- `Ctrl+X` in the SQL editor no longer cuts the selected text
+- The hotkeys in the header of the data view and the SQL editor fit a window of 120 columns
 - The demo recording shows the current version, including the connection picker ([#46](https://github.com/sibasismukherjee/pgview/issues/46))
 - `make demo-gif` records the demo in a container, from one file per scene. It replaces `assets/demo.tape` and `assets/demo-seed.sh`
+
+### Fixed
+
+- Closing the row viewer or the SQL editor keeps the table name, filter, and row count in the header and footer
 
 ### Removed
 

@@ -236,7 +236,8 @@ pgview/
 │   └── recording/           Scenes and script for assets/demo.gif
 ├── internal/
 │   ├── config/
-│   │   └── connections.go   Saved connection profiles
+│   │   ├── connections.go   Saved connection profiles
+│   │   └── bookmarks.go     Saved queries
 │   ├── db/
 │   │   ├── client.go        PostgreSQL connection, Query, Exec, TableInfo
 │   │   ├── timeout.go       Query timeout
@@ -247,11 +248,15 @@ pgview/
 │       ├── connectionpicker.go  Connection picker and add/edit form
 │       ├── tableview.go     Table list page
 │       ├── dataview.go      Data rows page with filter prompt and cell viewer
+│       ├── gridstate.go     Filters and sort order → WHERE and ORDER BY
+│       ├── filterbar.go     Filter builder
 │       ├── filter.go        Filter DSL parser → SQL WHERE fragment
 │       ├── context.go       SQL clause detection, operator type-matching
 │       ├── completion.go    Tab-completion engine for the SQL editor
 │       ├── descview.go      Column describe page
 │       ├── sqlview.go       SQL editor with history panel
+│       ├── planview.go      Query plan view
+│       ├── bookmarks.go     Save and search bookmarks
 │       ├── restore.go       Audited writes and their restore SQL
 │       ├── sqlparse.go      SQL tokenizer for restore SQL
 │       ├── filter_test.go

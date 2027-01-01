@@ -11,6 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
+| [Unreleased](#unreleased) | — | Minor | Query plans, bookmarks, filter builder, sorting |
 | [v0.7.1](#v071) | 2026-12-30 | Patch | Security updates of dependencies |
 | [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
 | [v0.6.0](#v060) | 2026-03-31 | Minor | README redesign, simpler install |
@@ -21,6 +22,24 @@ releases may change key bindings and defaults. Such changes are listed under
 | [v0.3.0](#v030) | 2026-03-27 | Minor | Filter DSL, schema-aware completion, query history |
 | [v0.2.1](#v021) | 2026-03-26 | Patch | Tab completion and startup prompt fixes |
 | [v0.2.0](#v020) | 2026-03-26 | Minor | First release: full-screen TUI |
+
+---
+
+## Unreleased
+
+**Not released yet** · Explain queries, keep the ones you need again, and filter and sort without writing SQL.
+
+**Highlights**
+- **Query plans:** `Ctrl+X` in the SQL editor shows the plan, and `a` measures it with `EXPLAIN ANALYZE` and marks slow steps ([#12](https://github.com/sibasismukherjee/pgview/issues/12))
+- **Bookmarks:** save a query with `Ctrl+S` and find it again with `Ctrl+P` ([#15](https://github.com/sibasismukherjee/pgview/issues/15))
+- **Filter builder:** `F` in the data view builds a filter for the current column ([#17](https://github.com/sibasismukherjee/pgview/issues/17))
+- **Sorting:** `s` sorts by the current column, `S` adds more sort levels ([#21](https://github.com/sibasismukherjee/pgview/issues/21))
+
+**Upgrade notes**
+- `y` in the data view copies the value in the current column, not always the first one. Choose the column with `←` / `→`
+- `Ctrl+X` in the SQL editor shows the query plan and no longer cuts text
+
+- **Changes:** [v0.7.1...main](https://github.com/sibasismukherjee/pgview/compare/v0.7.1...main)
 
 ---
 

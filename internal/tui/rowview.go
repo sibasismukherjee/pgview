@@ -33,6 +33,7 @@ func (app *App) showRowView() {
 	if row < 1 {
 		return
 	}
+	restoreChrome := app.saveChrome()
 
 	// ── Collect row data ──────────────────────────────────────────────────
 	colCount := app.dataWidget.GetColumnCount()
@@ -42,7 +43,7 @@ func (app *App) showRowView() {
 		if app.dataIsTable && col < len(app.tableColumns) {
 			colName = app.tableColumns[col].Name
 		} else {
-			colName = strings.TrimSpace(app.dataWidget.GetCell(0, col).Text)
+			colName = app.dataGridCellValue(0, col)
 		}
 		// Read the raw DB value from the cell reference (set by typedCell callers).
 		// This preserves the distinction between SQL NULL ("NULL") and empty string
@@ -249,7 +250,7 @@ func (app *App) showRowView() {
 			}
 			app.setLastDML("UPDATE", sql, tag, nil)
 			app.setFooter(fmt.Sprintf("[#4ec9b0]Saved: %s[-]", tag))
-			app.loadData() // refresh the data view in background
+			_ = app.loadData() // refresh the data view in background
 			if notUndoable != "" {
 				app.setFooter(notUndoableText(notUndoable))
 			}
@@ -258,9 +259,7 @@ func (app *App) showRowView() {
 		case event.Key() == tcell.KeyEscape:
 			app.pages.RemovePage(pageRowView)
 			app.tv.SetFocus(app.dataWidget)
-			app.setHeader("Data", app.curTable)
-			app.setTooltip(hotkeysData)
-			app.setFooter("")
+			restoreChrome()
 			return nil
 		}
 		return event
