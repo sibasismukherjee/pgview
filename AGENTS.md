@@ -18,6 +18,7 @@ addconnection.go               # "pgview add-connection" subcommand
 internal/
   config/
     connections.go             # Saved connections: load, add, update, delete in ~/.pgview/connections.json
+    bookmarks.go               # Saved queries in ~/.pgview/bookmarks.json
   db/
     timeout.go                 # Query timeout: server-side cancel, TimeoutError
     client.go                  # PostgreSQL client (pgx/v5): Connect, Query, Exec, ListTables, DescribeTable, TableInfo
@@ -29,11 +30,15 @@ internal/
     connectionpicker.go        # Connection picker, add/edit form, background connect
     tableview.go               # Table list view: list, filter, stats
     dataview.go                # Data view: paginated rows, filter prompt, cell viewer
+    gridstate.go               # Filters and sort order of the data view → WHERE and ORDER BY
+    filterbar.go               # Filter builder (F)
     filter.go                  # Filter DSL parser: col=val / col>val / freetext → SQL WHERE fragment
     context.go                 # SQL clause detection, table extraction, operator type-matching
     completion.go              # Tab-completion engine for the SQL editor
     descview.go                # Describe view: column schema, types, nullability, defaults
     sqlview.go                 # SQL editor: full-screen input, run, completion hints
+    planview.go                # Query plan view: EXPLAIN, guarded ANALYZE, colours, slow steps
+    bookmarks.go               # Save and search bookmarks
     restore.go                 # Runs writes in audit mode and records how to undo them
     sqlparse.go                # SQL tokenizer; finds the table and clauses of a write
                                #   Templates panel: buildSQLTemplates(), splitTable(), firstPK()

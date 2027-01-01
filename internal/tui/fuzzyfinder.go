@@ -113,8 +113,7 @@ func (app *App) showFuzzy() {
 		selected := visibleItems[row]
 		app.pages.RemovePage(pageFuzzy)
 		app.curTable = selected.schema + "." + selected.table
-		app.dataOffset = 0
-		app.dataFilter = ""
+		app.resetGrid()
 		app.showData()
 	}
 

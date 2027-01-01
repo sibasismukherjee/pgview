@@ -72,12 +72,17 @@ const (
 	hotkeysConnectionForm = "\n" +
 		"  [#569cd6]<Tab>[-] next field  [#569cd6]<Ctrl+S>[-] save  [#569cd6]<Esc>[-] cancel"
 
-	// Data view — row 1: navigation/pagination/filter; row 2: view/actions
+	// Data view
 	hotkeysData = "\n" +
-		"  [#569cd6]<Esc>[-] back  [#569cd6]<g>[-] top  [#569cd6]<G>[-] bottom" +
-		"  [#6a6a6a]│[-]  [#569cd6]<n>/<p>[-] page  [#6a6a6a]│[-]  [#569cd6]</>[-] filter  [#569cd6]<Ctrl+N>[-] connections\n" +
-		"  [#569cd6]<d>[-] schema  [#569cd6]<f>[-] row view/edit  [#569cd6]<E>[-] export" +
-		"  [#6a6a6a]│[-]  [#569cd6]<y>[-] copy cell  [#569cd6]<r>[-] refresh  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit"
+		"  [#569cd6]<Esc>[-] back  [#569cd6]<n>[-]/[#569cd6]<p>[-] page  [#569cd6]<g>[-]/[#569cd6]<G>[-] top/end  [#569cd6]<←→>[-] column\n" +
+		"  [#569cd6]</>[-] filter  [#569cd6]<F>[-] add filter  [#569cd6]<s>[-]/[#569cd6]<S>[-] sort  [#569cd6]<c>[-] clear\n" +
+		"  [#569cd6]<f>[-] row  [#569cd6]<y>[-] copy  [#569cd6]<E>[-] export  [#569cd6]<r>[-] refresh  [#569cd6]<d>[-] schema\n" +
+		"  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit  [#569cd6]<Ctrl+N>[-] connections"
+
+	// Filter bar (F in the data view)
+	hotkeysFilterBar = "\n" +
+		"  [#569cd6]<↵>[-] apply  [#569cd6]<Esc>[-] cancel  [#569cd6]<Tab>[-] value, column, operator\n" +
+		"  [#569cd6]<↑↓>[-] change the operator or the highlighted part"
 
 	// Fuzzy search overlay
 	hotkeysFuzzy = "\n" +
@@ -94,10 +99,20 @@ const (
 		"  [#6a6a6a]│[-]  [#569cd6]<Tab>[-] next tab\n" +
 		"  [#569cd6]<↵>[-] view data  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+N>[-] connections  [#569cd6]<Esc>[-] back  [#569cd6]<q>[-] quit"
 
-	// SQL editor — row 1: editor keys; row 2: panel hints
+	// SQL editor
 	hotkeysSQL = "\n" +
-		"  [#569cd6]<Ctrl+E>[-] run  [#569cd6]<Tab>[-] complete  [#569cd6]<Ctrl+L>[-] clear  [#569cd6]<Esc>[-] cancel\n" +
-		"  [#569cd6]<Ctrl+R>[-] history  [#569cd6]<Ctrl+T>[-] templates"
+		"  [#569cd6]<Ctrl+E>[-] run  [#569cd6]<Ctrl+X>[-] explain  [#569cd6]<Tab>[-] complete\n" +
+		"  [#569cd6]<Ctrl+R>[-] history  [#569cd6]<Ctrl+T>[-] templates  [#569cd6]<Ctrl+L>[-] clear\n" +
+		"  [#569cd6]<Ctrl+S>[-] save bookmark  [#569cd6]<Ctrl+P>[-] bookmarks  [#569cd6]<Esc>[-] cancel"
+
+	// Query plan
+	hotkeysPlan = "\n" +
+		"  [#569cd6]<a>[-] ANALYZE: run the query and measure  [#569cd6]<↑↓>[-] scroll\n" +
+		"  [#569cd6]<Esc>[-] back to the editor"
+
+	// Bookmark list
+	hotkeysBookmarks = "\n" +
+		"  [#569cd6]<↵>[-] load  [#569cd6]<↑↓>[-] navigate  [#569cd6]<Ctrl+D>[-] delete  [#569cd6]<Esc>[-] cancel"
 
 	// History panel (inside SQL editor)
 	hotkeysHistory = "\n" +

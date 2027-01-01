@@ -216,16 +216,16 @@ func modify(path string, change func([]Connection) ([]Connection, error)) error 
 	if conns, err = change(conns); err != nil {
 		return err
 	}
-	return save(path, conns)
-}
-
-// save writes to a temporary file and renames it, so that an interrupted write
-// cannot truncate the existing profiles.
-func save(path string, conns []Connection) (err error) {
 	if conns == nil {
 		conns = []Connection{}
 	}
-	data, err := json.MarshalIndent(connectionsFile{Connections: conns}, "", "  ")
+	return writeJSON(path, connectionsFile{Connections: conns})
+}
+
+// writeJSON writes to a temporary file and renames it, so that an interrupted
+// write cannot truncate the existing file.
+func writeJSON(path string, v any) (err error) {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -237,7 +237,7 @@ func save(path string, conns []Connection) (err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".connections-*.json") // created with mode 0600
+	tmp, err := os.CreateTemp(dir, ".pgview-*.json") // created with mode 0600
 	if err != nil {
 		return err
 	}

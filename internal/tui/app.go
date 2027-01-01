@@ -40,19 +40,20 @@ type App struct {
 	infoLine1 string // current infoBar row 1 (set by setHeader, read by setInfoStats)
 
 	// Current state
-	dbName     string
-	dbUser     string
-	dbHost     string // host:port extracted from DSN
-	curTable   string // "schema.table" currently viewed/selected
-	lastSQL    string // last executed query (for \tune)
-	dataOffset int    // pagination offset for data view
-	dataFilter string // active client-side row filter
+	dbName   string
+	dbUser   string
+	dbHost   string    // host:port extracted from DSN
+	curTable string    // "schema.table" currently viewed/selected
+	lastSQL  string    // last executed query (for \tune)
+	grid     gridState // filters, sort order, and page of the data view
+	dataCol  int       // current column of the data view
 
 	// View widgets (created once, reused)
 	tableListWidget *tview.Table
 	dataWidget      *tview.Table
 	sqlBarView      *tview.TextView // shows the SQL that produced the current result
-	dataPageFlex    *tview.Flex     // wraps sqlBarView + dataWidget; registered as pageData
+	chipsView       *tview.TextView // shows the filters added with F
+	dataPageFlex    *tview.Flex     // wraps sqlBarView, chipsView, and dataWidget; registered as pageData
 
 	// Schema browser (4-tab panel, opened with 'd')
 	schemaFlex   *tview.Flex
@@ -162,10 +163,8 @@ func (app *App) useClient(client *db.Client, dbName, dbUser string) {
 	app.curTable = ""
 	app.lastSQL = ""
 	app.exportSQL = ""
-	app.dataOffset = 0
-	app.dataFilter = ""
+	app.resetGrid()
 	app.dataRowCount = 0
-	app.tableColumns = nil
 	app.statsCachedTable = ""
 	app.statsFooter = ""
 	app.lastDMLBar.SetText("")
@@ -386,6 +385,12 @@ func (app *App) setFooter(msg string) {
 	app.footer.SetText(" " + msg)
 }
 
+// footerError shows the first line of err in the footer.
+func (app *App) footerError(err error) {
+	msg, _, _ := strings.Cut(err.Error(), "\n")
+	app.setFooter("[#f44747]" + tview.Escape(msg) + "[-]")
+}
+
 // ── Table stats helpers ──────────────────────────────────────────────────────
 
 // statsForCurrentTable returns a formatted stats string for app.curTable,
@@ -434,6 +439,7 @@ func (app *App) showCmdBar(label, placeholder string, done func(key tcell.Key)) 
 
 func (app *App) hideCmdBar() {
 	app.cmdBar.SetLabel("").SetText("").SetPlaceholder("").SetMaskCharacter(0)
+	app.cmdBar.SetInputCapture(nil)
 	app.tv.SetFocus(app.pages)
 }
 

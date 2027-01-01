@@ -42,10 +42,16 @@ In the add / edit form: `Tab` moves between fields, `Ctrl+S` saves, `Esc` cancel
 | Key | Action |
 |-----|--------|
 | `↑` / `↓` or scroll up/down | Move selection |
+| `←` / `→` or click a header | Choose the current column, highlighted in the header |
 | Scroll left / right | Pan columns horizontally |
 | `n` / `p` | Next / previous page (200 rows per page) |
 | `g` / `G` | Jump to top / bottom of current page |
-| `/` | Open filter prompt |
+| `/` | Open filter prompt (see [[Filter DSL]]) |
+| `F` | Build a filter for the current column |
+| `s` | Sort by the current column: ascending, descending, off |
+| `S` | Add the current column as a further sort level (up to 3), or change its direction |
+| `c` | Clear all filters and the sort order |
+| `y` | Copy the value in the current column |
 | `f` | Row viewer / editor |
 | `d` | Open schema browser for this table |
 | `E` | Export full result set to CSV or JSON |
@@ -53,7 +59,22 @@ In the add / edit form: `Tab` moves between fields, `Ctrl+S` saves, `Esc` cancel
 | `e` | Open SQL editor (pre-filled with last query) |
 | `Ctrl+A` | Toggle audit logging |
 | `Ctrl+N` or `:connect` | Switch connection |
-| `Esc` | Back to table list (clears filter) |
+| `Esc` | Back to table list (clears filters and sort order) |
+
+Sorted columns show their direction and level in the header, such as `amount ↓2`. Filters and sorting work on tables, not on the result of a query from the SQL editor.
+
+---
+
+## Filter builder
+
+Opened with `F` from the data view.
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓` | Change the operator |
+| `Tab` / `Shift+Tab` | Move between value, column, and operator; the arrow keys change the highlighted one |
+| `Enter` | Apply |
+| `Esc` | Cancel |
 
 ---
 
@@ -77,6 +98,9 @@ Modified fields are highlighted in teal with an `(edited)` marker. Type `NULL` (
 | Key | Action |
 |-----|--------|
 | `Ctrl+E` | Execute query |
+| `Ctrl+X` | Show the query plan |
+| `Ctrl+S` | Save the query as a bookmark |
+| `Ctrl+P` | Open the bookmarks |
 | `Tab` | Context-aware completion |
 | `Ctrl+T` | Open templates panel |
 | `Ctrl+R` | Open query history panel |
@@ -92,6 +116,36 @@ Completion is clause-sensitive:
 | After a column name | Type-matched operator (`LIKE` for text, `>=` for timestamps, `IS TRUE` for booleans, `= ANY(` for arrays) |
 | After `FROM` / `JOIN` | Table names in all schemas |
 | In `SELECT` / `WHERE` | Column names for the current table |
+
+---
+
+## Query plan
+
+Opened with `Ctrl+X` from the SQL editor. The query does not run: the plan is the estimate of `EXPLAIN`.
+
+| Key | Action |
+|-----|--------|
+| `a` | Run the query with `EXPLAIN (ANALYZE, BUFFERS)` and show the measured plan |
+| `↑` / `↓` / `←` / `→` | Scroll |
+| `Esc` | Back to the editor |
+
+Index scans are green, sequential scans orange, and other steps yellow. A step is marked as slow when it takes at least a quarter of the total time and 1 ms, without the time of the steps below it.
+
+`ANALYZE` is refused for statements that change the database, and while a transaction is open. It runs in a read-only transaction, so a function called by the query cannot change data either.
+
+---
+
+## Bookmarks
+
+Opened with `Ctrl+P` from the SQL editor. Bookmarks are stored in `~/.pgview/bookmarks.json` and are the same for all connections.
+
+| Key | Action |
+|-----|--------|
+| Type any characters | Search by name |
+| `↑` / `↓` | Navigate |
+| `Enter` | Load the query into the editor |
+| `Ctrl+D` | Delete the bookmark (type `y` to confirm) |
+| `Esc` | Back to the editor |
 
 ---
 

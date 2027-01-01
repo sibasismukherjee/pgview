@@ -9,6 +9,10 @@ The full project board with timelines is at:
 
 | Version | Feature |
 |---------|---------|
+| Next release | Query plans with EXPLAIN and EXPLAIN ANALYZE ([#12](https://github.com/sibasismukherjee/pgview/issues/12)) |
+| Next release | Bookmarked queries ([#15](https://github.com/sibasismukherjee/pgview/issues/15)) |
+| Next release | Filter builder for columns ([#17](https://github.com/sibasismukherjee/pgview/issues/17)) |
+| Next release | Sort by one or more columns ([#21](https://github.com/sibasismukherjee/pgview/issues/21)) |
 | v0.7.0 | Connection manager: save and switch between named connections ([#9](https://github.com/sibasismukherjee/pgview/issues/9)) |
 | v0.7.0 | Default query timeout, also behind pgBouncer ([#36](https://github.com/sibasismukherjee/pgview/issues/36)) |
 | v0.5.1 | Copy a cell or field to the clipboard ([#14](https://github.com/sibasismukherjee/pgview/issues/14)) |
@@ -40,16 +44,7 @@ The full project board with timelines is at:
 
 ## May – Jun 2026
 
-- **Multi-column sort** in data view ([#21](https://github.com/sibasismukherjee/pgview/issues/21))
 - **Auto-refresh** data view at a configurable interval ([#16](https://github.com/sibasismukherjee/pgview/issues/16))
-- **EXPLAIN / EXPLAIN ANALYZE** panel for query plans ([#12](https://github.com/sibasismukherjee/pgview/issues/12))
-
----
-
-## Jun – Jul 2026
-
-- **Column filter / WHERE builder** — interactive clause builder in data view ([#17](https://github.com/sibasismukherjee/pgview/issues/17))
-- **Bookmarked / pinned queries** with a quick-launch menu ([#15](https://github.com/sibasismukherjee/pgview/issues/15))
 
 ---
 

@@ -82,6 +82,16 @@ With audit mode on, the full before/after is logged. With DML confirmation enabl
 
 Type `amount>100` in the filter bar. pgview translates it to a proper WHERE clause, shows the result count, and keeps the clause visible in the footer. Array columns match element-wise; JSONB columns support `@>` queries.
 
+Or build the filter step by step: move to a column with `←` / `→`, press `F`, pick an operator, and type a value. Press `s` to sort by the column and `S` to add more sort levels. `c` clears all filters and the sort order.
+
+---
+
+### 🐢 Finding out why a query is slow
+
+Press `Ctrl+X` in the SQL editor to see the query plan without running the query. Sequential scans, index scans, and other steps have their own colours. Press `a` to run the query with `EXPLAIN (ANALYZE, BUFFERS)`: steps that take a large share of the time are marked. `ANALYZE` is refused for statements that change data, and it runs in a read-only transaction.
+
+Save queries that you need again with `Ctrl+S`, and find them by name with `Ctrl+P`.
+
 ---
 
 ### 📤 Pulling data for a post-mortem or handoff
@@ -191,7 +201,11 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 | **Connection manager** | Save named connections, pick one at startup, and switch with `Ctrl+N` or `:connect` — passwords are never stored |
 | **Query timeout** | Stops any query after 60 seconds by default, also behind pgBouncer in transaction mode — configurable per connection |
 | **Filter DSL** | `col=val`, `col=%sub%`, `col>val`, free text — array and JSONB columns match element-wise |
+| **Filter builder** | `F` builds a filter for the current column: pick an operator, type a value. Active filters are listed above the rows |
+| **Sorting** | `s` sorts by the current column, `S` adds up to three sort levels. Exports keep the order |
 | **SQL editor** | Full-screen editor with schema-aware `Tab` completion and a template panel pre-filled with real column names |
+| **Query plans** | `Ctrl+X` shows the plan of the query in the editor, `a` runs it with `EXPLAIN ANALYZE` and marks slow steps |
+| **Bookmarks** | `Ctrl+S` saves the query under a name, `Ctrl+P` searches the saved queries. Stored in `~/.pgview/bookmarks.json` |
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |
 | **Row viewer & editor** | Open any row with `f`, edit any field, save with `Ctrl+S` — NULL and empty string are visually distinct |
 | **Audit logging** | `Ctrl+A` logs every statement to a file; a companion restore SQL file lets you undo changes |
@@ -199,7 +213,7 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 | **Schema browser** | `d` opens a 4-tab panel: Columns, Indexes, Constraints, and a reconstructed DDL view |
 | **Fuzzy table search** | `/` from the table list searches across all schemas instantly |
 | **Export** | `E` re-runs the current query without `LIMIT` and writes all rows to CSV or JSON |
-| **Clipboard copy** | `y` copies any cell value; tmux paste buffer used automatically inside a tmux session |
+| **Clipboard copy** | `y` copies the value in the current column; tmux paste buffer used automatically inside a tmux session |
 | **Mouse & touchpad** | Vertical scroll moves row selection; horizontal swipe pans wide result sets |
 
 ---

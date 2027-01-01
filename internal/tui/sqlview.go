@@ -155,8 +155,11 @@ func sqlPreview(sql string, maxLen int) string {
 }
 
 // openSQL shows a full-screen SQL editor pre-filled with sql.
-// Ctrl+E runs the query; Ctrl+R toggles the history panel; Esc cancels; Tab accepts the inline completion hint.
+// Ctrl+E runs the query; Ctrl+X explains it; Ctrl+S and Ctrl+P save and open
+// bookmarks; Ctrl+R toggles the history panel; Esc cancels; Tab accepts the inline completion hint.
 func (app *App) openSQL(sql string) {
+	from, _ := app.pages.GetFrontPage()
+	restoreChrome := app.saveChrome()
 	editor := tview.NewTextArea().
 		SetText(sql, false).
 		SetPlaceholder("-- Enter SQL here…")
@@ -385,9 +388,12 @@ func (app *App) openSQL(sql string) {
 			app.pages.RemovePage(pageSQLEditor)
 			dest := app.currentContentPage()
 			app.switchPage(dest)
-			if dest == pageTableList {
+			switch dest {
+			case from:
+				restoreChrome()
+			case pageTableList:
 				app.setTooltip(hotkeysTableList)
-			} else {
+			default:
 				app.setTooltip(hotkeysData)
 			}
 			return nil
@@ -400,6 +406,18 @@ func (app *App) openSQL(sql string) {
 		case event.Key() == tcell.KeyCtrlT:
 			app.tv.SetFocus(templatesTable)
 			app.setTooltip(hotkeysTemplates)
+			return nil
+		case event.Key() == tcell.KeyCtrlX:
+			app.showPlan(editor.GetText(), func() { app.tv.SetFocus(editor) })
+			return nil
+		case event.Key() == tcell.KeyCtrlS:
+			app.saveBookmark(editor.GetText(), func() { app.tv.SetFocus(editor) })
+			return nil
+		case event.Key() == tcell.KeyCtrlP:
+			app.showBookmarks(func(sql string) {
+				editor.SetText(sql, true)
+				updateHint()
+			}, func() { app.tv.SetFocus(editor) })
 			return nil
 		case event.Key() == tcell.KeyCtrlL:
 			editor.SetText("", false)
@@ -517,6 +535,7 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	// Show the SQL that produced this result in the bar above the table.
 	app.sqlBarView.SetText(sqlBarText(app.lastSQL))
 	app.dataPageFlex.ResizeItem(app.sqlBarView, sqlBarHeight(app.lastSQL), 0)
+	app.dataPageFlex.ResizeItem(app.chipsView, 0, 0)
 
 	if err != nil {
 		t.SetCell(0, 0, errCell(fmt.Sprintf("error: %v", err)))
@@ -528,12 +547,7 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	}
 
 	for col, name := range result.Columns {
-		cell := tview.NewTableCell(fmt.Sprintf(" [::b]%s[::-]", name)).
-			SetTextColor(colColHeaderFg).
-			SetBackgroundColor(tcell.ColorDefault).
-			SetSelectable(false).
-			SetExpansion(1)
-		t.SetCell(0, col, cell)
+		t.SetCell(0, col, app.headerCell(col, name))
 	}
 	for row, r := range result.Rows {
 		for col, v := range r {
@@ -558,6 +572,7 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	app.setTooltip(hotkeysData)
 	app.setFooter("")
 	t.ScrollToBeginning()
+	app.selectCell(1, 0)
 }
 
 // currentContentPage returns the best page to return to after the SQL editor closes.

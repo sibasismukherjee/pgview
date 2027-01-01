@@ -432,8 +432,7 @@ func (app *App) schemaKeys(event *tcell.EventKey) *tcell.EventKey {
 		app.schemaSwitch(schemaTabDDL)
 		return nil
 	case event.Key() == tcell.KeyEnter && app.schemaTabIdx != schemaTabDDL:
-		app.dataOffset = 0
-		app.dataFilter = ""
+		app.resetGrid()
 		app.showData()
 		return nil
 	case event.Rune() == 'e':

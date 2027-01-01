@@ -1,5 +1,5 @@
-# Find a table, look at NULL (∅) and empty ('') values, filter the rows, and
-# copy a field of one row.
+# Find a table, look at NULL (∅) and empty ('') values, filter and sort
+# the rows, and copy a field of one row.
 
 Type "/"
 Sleep 600ms
@@ -15,6 +15,12 @@ Type "status=failed"
 Sleep 500ms
 Enter
 Wait+Screen /3 rows/
+Sleep 1500ms
+
+Right@400ms 2
+Sleep 500ms
+Type "s"
+Wait+Screen /Sorted by/
 Sleep 2s
 
 Type "f"

@@ -285,6 +285,12 @@ func (c *Client) Exec(sql string) (string, error) {
 	return tag.String(), nil
 }
 
+// InTransaction reports whether a transaction block is open, including a failed
+// one.
+func (c *Client) InTransaction() bool {
+	return c.conn.PgConn().TxStatus() != 'I'
+}
+
 func formatPgError(err error) error {
 	if pgErr, ok := err.(*pgconn.PgError); ok {
 		msg := pgErr.Message
