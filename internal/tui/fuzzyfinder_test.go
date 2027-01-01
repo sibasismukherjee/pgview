@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/rivo/tview"
 )
 
 // ── fuzzyScore ────────────────────────────────────────────────────────────────
@@ -142,5 +145,38 @@ func TestFuzzyRender_OutputContainsSchemaAndTable(t *testing.T) {
 	}
 	if !strings.Contains(stripped, "daily_summary") {
 		t.Errorf("output missing table: %q", stripped)
+	}
+}
+
+// A match in one piece wins, and within a name also over scattered letters
+// that come first.
+func TestTableScore_Order(t *testing.T) {
+	better := func(query, a, b string) {
+		t.Helper()
+		scoreA, _ := tableScore(query, "public", a)
+		scoreB, _ := tableScore(query, "public", b)
+		if scoreA <= scoreB {
+			t.Errorf("%s: %s has %d, %s has %d", query, a, scoreA, b, scoreB)
+		}
+	}
+	better("users", "users", "users_old")
+	better("users", "users_old", "old_users")
+	better("users", "old_users", "u_s_e_r_s")
+	better("USERS", "Users", "user_settings")
+	better("public.users", "users", "users_old")
+	if _, pos := tableScore("li", "public", "lines"); !slices.Equal(pos, []int{7, 8}) {
+		t.Errorf("positions = %v, want the table name", pos)
+	}
+}
+
+func TestFuzzyRender_KeepsNames(t *testing.T) {
+	for _, item := range []fuzzyItem{{schema: "Öffentlich", table: "Straße_日本"}, {schema: "s", table: "[red]x[-]"}} {
+		for _, query := range []string{"", "s", "ße", "本", "red"} {
+			_, item.positions = tableScore(query, item.schema, item.table)
+			view := tview.NewTextView().SetDynamicColors(true).SetText(fuzzyRender(item))
+			if got := strings.TrimSpace(view.GetText(true)); got != item.schema+"."+item.table {
+				t.Errorf("%q shows %q, want %s.%s", query, got, item.schema, item.table)
+			}
+		}
 	}
 }

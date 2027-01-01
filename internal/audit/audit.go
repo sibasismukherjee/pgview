@@ -27,6 +27,11 @@ const (
 	StmtUpdate  StmtType = "UPDATE"
 	StmtInsert  StmtType = "INSERT"
 	StmtDelete  StmtType = "DELETE"
+	StmtMerge   StmtType = "MERGE"
+	StmtDo      StmtType = "DO"
+	StmtCall    StmtType = "CALL"
+	StmtExecute StmtType = "EXECUTE"
+	StmtCopy    StmtType = "COPY"
 	StmtDDL     StmtType = "DDL"
 	StmtAborted StmtType = "ABORTED"
 )
@@ -146,7 +151,7 @@ func (l *Logger) Log(r Record) {
 	_ = l.f.Sync()
 
 	switch r.Type {
-	case StmtUpdate, StmtInsert, StmtDelete:
+	case StmtUpdate, StmtInsert, StmtDelete, StmtMerge, StmtDo, StmtCall, StmtExecute, StmtCopy:
 		l.dmlCount++
 	}
 }

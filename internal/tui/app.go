@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
@@ -65,15 +67,20 @@ type App struct {
 	schemaDDLV   *tview.TextView
 	schemaTabIdx int
 
-	sqlHistory   []string     // most-recent-first; capped at 50
-	tableColumns []columnInfo // columns of curTable, populated on first load
-	dataIsTable  bool         // the data view shows curTable, not a SQL result
-	exportSQL    string       // unlimited query for the current data view (no LIMIT/OFFSET)
+	sqlHistory   []string        // most-recent-first; capped at 50
+	tableColumns []columnInfo    // columns of curTable, populated on first load
+	dataIsTable  bool            // the data view shows curTable, not a SQL result
+	tableInfo    *db.Table       // summary of curTable, loaded with its first page
+	exportSQL    string          // query of curTable without LIMIT and OFFSET
+	sqlResult    *db.QueryResult // result in the data view if it is not a table
 
-	// Table stats cache — populated once per curTable, used in footer.
-	statsCachedTable string
-	statsFooter      string
-	dataRowCount     int // last rendered row count from loadData
+	dataRowCount int // number of rows on the current page
+
+	op          *operation   // running database work, or nil
+	statsWanted atomic.Int64 // changes when the statistics in the background are outdated
+	quitAsked   bool
+	quit        chan struct{} // closed when the event loop has ended
+	endOnce     sync.Once
 
 	// Audit / restore logging (issues #28 #29)
 	auditMode           bool
@@ -86,7 +93,9 @@ type App struct {
 	cfg            Config
 	auditOnConnect bool           // start auditing with the first connection (-audit)
 	auditSummaries []auditSummary // finished audit sessions, printed on exit
-	exports        int            // running background exports; they hold app.client
+	// Entries for the restore file that wait for the commit of a transaction that
+	// the user has opened. Only used while the connection is held, see db.Session.
+	pending []pendingUndo
 }
 
 // auditSummary describes one finished audit session.
@@ -103,16 +112,17 @@ type auditSummary struct {
 // Ctrl+A at startup (equivalent to -audit flag or PGVIEW_AUDIT=1 env var).
 func Run(client *db.Client, version string, cfg Config, auditEnabled bool) {
 	app := newApp(client, version, cfg, auditEnabled)
+	ignoreSignals := app.stopOnSignals()
+	defer ignoreSignals()
 	if err := app.tv.Run(); err != nil {
 		fmt.Printf("TUI error: %v\n", err)
 	}
-	// Close audit/restore loggers on exit, then print a summary per session.
-	app.finishAudit()
-	for _, s := range app.auditSummaries {
-		printAuditSummary(s)
-	}
+	app.shutdown()
 	if app.client != nil {
 		app.client.Close()
+	}
+	for _, s := range app.auditSummaries {
+		printAuditSummary(s)
 	}
 }
 
@@ -126,8 +136,10 @@ func newApp(client *db.Client, version string, cfg Config, auditEnabled bool) *A
 		auditDir:            cfg.AuditDir,
 		auditOnConnect:      auditEnabled,
 		cfg:                 cfg,
+		quit:                make(chan struct{}),
 	}
 	app.buildLayout()
+	app.tv.SetInputCapture(app.gateKeys)
 	if client == nil {
 		app.setConnPanel()
 		app.showConnections()
@@ -163,10 +175,11 @@ func (app *App) useClient(client *db.Client, dbName, dbUser string) {
 	app.curTable = ""
 	app.lastSQL = ""
 	app.exportSQL = ""
+	app.sqlResult = nil
+	app.dataIsTable = false
+	app.pending = nil
 	app.resetGrid()
 	app.dataRowCount = 0
-	app.statsCachedTable = ""
-	app.statsFooter = ""
 	app.lastDMLBar.SetText("")
 
 	app.setConnPanel()
@@ -231,6 +244,9 @@ func (app *App) activeTable() *tview.Table {
 // arrow keys.
 func (app *App) setupMouseCapture() {
 	app.tv.SetMouseCapture(func(event *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
+		if app.op != nil {
+			return nil, action // as for keys, see gateKeys
+		}
 		t := app.activeTable()
 		if t == nil {
 			return event, action
@@ -353,13 +369,13 @@ func (app *App) setHeader(pageTitle, subtitle string) {
 // Row 1: blank  Row 2: pg logo top  Row 3: pg logo mid + view + audit badge
 // Row 4: pg logo bottom  Row 5: user@db · host (full, no truncation)
 func (app *App) setConnPanel() {
-	who, host := app.dbUser+"@"+app.dbName, app.dbHost
+	who, host := tview.Escape(app.dbUser+"@"+app.dbName), tview.Escape(app.dbHost)
 	if app.client == nil {
 		who, host = "not connected", "—"
 	}
 	app.connPanel.SetText(fmt.Sprintf(
 		"\n [#569cd6]┌─╮[#00a080]╭─╮[-]\n [#569cd6]├─╯[#00a080]│ ╰╮[-] [white::b]view[-]%s\n [#569cd6]╵  [#00a080]└──╯[-]\n [#969696]%s[#6a6a6a] · [-][#969696]%s[-]",
-		app.auditBadge(), who, host,
+		app.auditBadge()+app.transactionBadge(), who, host,
 	))
 }
 
@@ -392,27 +408,6 @@ func (app *App) footerError(err error) {
 }
 
 // ── Table stats helpers ──────────────────────────────────────────────────────
-
-// statsForCurrentTable returns a formatted stats string for app.curTable,
-// cached per table so the 3 meta-queries only run once per navigation.
-func (app *App) statsForCurrentTable() string {
-	if app.statsCachedTable == app.curTable {
-		return app.statsFooter
-	}
-	parts := strings.SplitN(app.curTable, ".", 2)
-	if len(parts) != 2 || app.client == nil {
-		return ""
-	}
-	estRows, pkCols, idxCount := app.client.TableInfo(parts[0], parts[1])
-	pk := pkCols
-	if pk == "" {
-		pk = "—"
-	}
-	app.statsFooter = fmt.Sprintf("[#6a6a6a]~%s est  ·  PK: %s  ·  %d indexes[-]",
-		fmtCount(estRows), pk, idxCount)
-	app.statsCachedTable = app.curTable
-	return app.statsFooter
-}
 
 func fmtCount(n int64) string {
 	if n < 0 {
@@ -453,9 +448,6 @@ func (app *App) switchPage(name string) {
 
 func (app *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 	switch event.Key() {
-	case tcell.KeyCtrlC:
-		app.tv.Stop()
-		return nil
 	case tcell.KeyCtrlA:
 		app.toggleAuditMode()
 		return nil
@@ -463,7 +455,7 @@ func (app *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 		app.showConnections()
 		return nil
 	}
-	if event.Rune() == ':' {
+	if typed(event) == ':' {
 		app.showCommandPrompt()
 		return nil
 	}
@@ -491,6 +483,10 @@ func (app *App) showCommandPrompt() {
 // directory then enables it. The prompt pre-fills app.resolvedAuditDir() so
 // the user can accept the default with a single Enter, or type a new path.
 func (app *App) toggleAuditMode() {
+	if app.auditMode && len(app.pending) > 0 {
+		app.setFooter("[#dcdcaa]Finish the open transaction first (COMMIT or ROLLBACK): its changes are not in the restore file yet[-]")
+		return
+	}
 	if app.auditMode {
 		app.auditMode = false
 		if app.restoreLogger != nil {
@@ -543,20 +539,20 @@ func (app *App) resolvedAuditDir() string {
 func (app *App) startAudit() {
 	al, err := audit.NewLogger(app.dbName, app.dbUser, app.dbHost, app.version, app.auditDir)
 	if err != nil {
-		app.setFooter(fmt.Sprintf("[#f44747]Audit log error: %v[-]", err))
+		app.setFooter("[#f44747]Audit log error: " + tview.Escape(err.Error()) + "[-]")
 		return
 	}
 	rl, err := audit.NewRestoreLogger(app.dbName, app.dbUser, app.dbHost, al.SessionID(), app.auditDir)
 	if err != nil {
 		al.Close("")
-		app.setFooter(fmt.Sprintf("[#f44747]Restore log error: %v[-]", err))
+		app.setFooter("[#f44747]Restore log error: " + tview.Escape(err.Error()) + "[-]")
 		return
 	}
 	app.auditLogger = al
 	app.restoreLogger = rl
 	app.auditMode = true
 	app.setConnPanel()
-	app.setFooter(fmt.Sprintf("[#ffc300]● Audit ON  — %s[-]", al.Path()))
+	app.setFooter("[#ffc300]● Audit ON  — " + tview.Escape(al.Path()) + "[-]")
 }
 
 // finishAudit closes the current audit session, if any, and keeps its summary
@@ -587,22 +583,28 @@ func (app *App) auditBadge() string {
 	if app.auditLogger != nil && app.auditLogger.DMLCount() > 0 {
 		color = "#f44747" // red — DML executed this session
 	}
-	return fmt.Sprintf(" [%s::b]● AUDIT[-]", color)
+	return fmt.Sprintf(" [%s::b]● AUDIT[-::-]", color)
 }
 
-// logAudit records r in the audit log when audit mode is active.
-// It is a no-op when audit mode is off. After DML statements it refreshes the
-// connPanel badge (amber→red transition) and calls setConnPanel.
+// transactionBadge returns the badge for an open or failed transaction, else "".
+func (app *App) transactionBadge() string {
+	switch {
+	case app.client == nil || !app.client.InTransaction():
+		return ""
+	case app.client.TransactionFailed():
+		return " [#f44747::b]● TX FAILED[-::-]"
+	}
+	return " [#ffc300::b]● TX OPEN[-::-]"
+}
+
+// logAudit records r in the audit log when audit mode is active. It is a no-op
+// when audit mode is off. The badge changes when the operation ends.
 func (app *App) logAudit(r audit.Record) {
 	logger := app.auditLogger
 	if !app.auditMode || logger == nil {
 		return
 	}
 	logger.Log(r)
-	switch r.Type {
-	case audit.StmtUpdate, audit.StmtInsert, audit.StmtDelete, audit.StmtDDL:
-		app.setConnPanel()
-	}
 }
 
 // setLastDML persists a formatted DML summary in the lastDMLBar.
@@ -618,7 +620,7 @@ func (app *App) setLastDML(kind, sql, tag string, execErr error) {
 	switch kind {
 	case "INSERT":
 		kindColor = "#00a080" // teal
-	case "DELETE", "TRUNCATE":
+	case "DELETE", kindTruncate:
 		kindColor = "#dc3c3c" // red
 	default: // UPDATE
 		kindColor = "#be6432" // orange
@@ -653,10 +655,7 @@ func (app *App) setLastDML(kind, sql, tag string, execErr error) {
 	if upper := strings.ToUpper(abbrev); strings.HasPrefix(upper, kind) {
 		abbrev = strings.TrimSpace(abbrev[len(kind):])
 	}
-	abbrev = strings.Join(strings.Fields(abbrev), " ")
-	if len(abbrev) > 72 {
-		abbrev = abbrev[:69] + "…"
-	}
+	abbrev = sqlPreview(abbrev, 72)
 
 	ts := time.Now().Format("15:04:05")
 	app.lastDMLBar.SetText(fmt.Sprintf(

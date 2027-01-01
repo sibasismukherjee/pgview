@@ -139,7 +139,6 @@ type dmlStatement struct {
 	end          int      // offset after the statement, before any semicolon
 	hasReturning bool
 	upsert       bool // INSERT … ON CONFLICT DO UPDATE
-	multiple     bool // more statements follow
 }
 
 // parseTable reads "[ONLY] name [*] [[AS] alias]" at toks[i]. stop lists the
@@ -179,14 +178,12 @@ func parseTable(sql string, toks []sqlToken, i int, stop ...string) (table, targ
 	return strings.Join(parts, "."), sql[toks[first].start:toks[i-1].end], i, true
 }
 
-// parseDML reads an INSERT, UPDATE, or DELETE. ok is false for anything else.
+// parseDML reads the first statement of sql if it is an INSERT, UPDATE, or
+// DELETE. ok is false for anything else.
 func parseDML(sql string) (st dmlStatement, ok bool) {
 	toks := tokenizeSQL(sql)
 	for i, t := range toks {
 		if t.text == ";" {
-			for _, rest := range toks[i:] {
-				st.multiple = st.multiple || rest.text != ";"
-			}
 			toks = toks[:i]
 			break
 		}
@@ -310,36 +307,187 @@ func statementTable(sql string) (schema, table string) {
 	return schema, table
 }
 
-// changesDatabase reports whether a statement that dmlStmtType does not know
-// can change the database: DDL, MERGE, CALL, or a WITH that contains a write.
-func changesDatabase(sql string) bool {
+// ── Statements ───────────────────────────────────────────────────────────────
+
+// Kinds of statements that change the database and are not plain DML.
+const (
+	kindTruncate = "TRUNCATE"
+	kindDDL      = "DDL"
+)
+
+// sqlStatement is one statement of a SQL text.
+type sqlStatement struct {
+	text string // without comments before it and the semicolon after it
+	toks []sqlToken
+	// kind is INSERT, UPDATE, DELETE, MERGE, TRUNCATE, DO, CALL, EXECUTE, COPY,
+	// or DDL for a statement that can change the database, and "" for the rest.
+	kind string
+	// countable is set when the command tag says how many rows were changed.
+	countable bool
+}
+
+// splitSQL returns the statements of sql, without empty ones.
+func splitSQL(sql string) []sqlStatement {
+	var stmts []sqlStatement
 	toks := tokenizeSQL(sql)
-	if len(toks) == 0 {
-		return false
-	}
-	analyze := false
-	for _, t := range toks {
-		analyze = analyze || t.is("ANALYZE") || t.is("ANALYSE")
-	}
-	switch strings.ToUpper(toks[0].text) {
-	case "SELECT", "TABLE", "VALUES", "SHOW", "SET", "RESET", "DISCARD", "(",
-		"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE",
-		"DECLARE", "PREPARE", "DEALLOCATE", "LOCK", "VACUUM", "ANALYZE", "REINDEX", "CLUSTER", "CHECKPOINT", "LISTEN", "NOTIFY", "UNLISTEN", "FETCH", "CLOSE":
-		return false
-	case "EXPLAIN":
-		if !analyze {
-			return false
+	first, body := 0, 0 // body counts the open BEGIN ATOMIC and CASE
+	for i := 0; i <= len(toks); i++ {
+		if i < len(toks) {
+			t := toks[i]
+			switch {
+			case t.is("ATOMIC") && i > first && toks[i-1].is("BEGIN") && toks[first].is("CREATE"):
+				body++
+			case body > 0 && t.is("CASE"):
+				body++
+			case body > 0 && t.is("END"):
+				body--
+			}
+			if t.text != ";" || body > 0 {
+				continue
+			}
 		}
+		if i > first {
+			st := sqlStatement{text: sql[toks[first].start:toks[i-1].end], toks: toks[first:i]}
+			st.kind, st.countable = statementKind(st.toks)
+			stmts = append(stmts, st)
+		}
+		first = i + 1
+	}
+	return stmts
+}
+
+// writeKind returns the kind of the first statement that changes the database,
+// or "". Plain DDL only counts when there is nothing else.
+func writeKind(stmts []sqlStatement) string {
+	kind := ""
+	for _, st := range stmts {
+		if st.kind != "" && (kind == "" || kind == kindDDL) {
+			kind = st.kind
+		}
+	}
+	return kind
+}
+
+// firstWrite returns the first token that makes toks a data-modifying statement:
+// at the top level, or at the start of a WITH query.
+func firstWrite(toks []sqlToken) (kind string, inWith bool) {
+	for i, t := range toks {
+		if !t.is("INSERT") && !t.is("UPDATE") && !t.is("DELETE") && !t.is("MERGE") {
+			continue
+		}
+		if i > 0 {
+			prev := toks[i-1]
+			// SELECT … FOR [NO KEY] UPDATE, and the actions of other writes
+			if prev.is("FOR") || prev.is("KEY") || prev.is("DO") || prev.is("THEN") || prev.is("ON") || t.depth > 0 && prev.text != "(" {
+				continue
+			}
+		}
+		if t.depth > 0 {
+			inWith = true
+			if kind == "" {
+				kind = strings.ToUpper(t.text)
+			}
+			continue
+		}
+		return strings.ToUpper(t.text), inWith
+	}
+	return kind, inWith
+}
+
+// statementKind returns the fields kind and countable of a statement.
+func statementKind(toks []sqlToken) (kind string, countable bool) {
+	top := func(keyword string) bool {
+		for _, t := range toks {
+			if t.depth == 0 && t.is(keyword) {
+				return true
+			}
+		}
+		return false
+	}
+	switch first := strings.ToUpper(toks[0].text); first {
+	case "INSERT", "UPDATE", "DELETE", "MERGE":
+		return first, true
+	case "TRUNCATE", "DO", "CALL", "EXECUTE":
+		return first, false
 	case "WITH":
-	default:
-		return true
-	}
-	for i, t := range toks[1:] {
-		prev := toks[i]
-		if (t.is("INSERT") || t.is("UPDATE") || t.is("DELETE") || t.is("MERGE")) &&
-			(t.depth == 0 || prev.text == "(") && !prev.is("FOR") && !prev.is("DO") {
-			return true
+		kind, inWith := firstWrite(toks)
+		if kind == "" && top("INTO") {
+			return kindDDL, false
 		}
+		// The command tag only counts the rows of the main statement.
+		return kind, kind != "" && !inWith
+	case "SELECT":
+		if top("INTO") {
+			return kindDDL, false // creates a table
+		}
+		return "", false
+	case "COPY":
+		if top("FROM") {
+			return first, false
+		}
+		kind, _ = firstWrite(toks)
+		return kind, false
+	case "EXPLAIN":
+		i, analyze := 1, false
+		for ; i < len(toks); i++ { // options, in parentheses or not
+			t := toks[i]
+			analyze = analyze || t.is("ANALYZE") || t.is("ANALYSE")
+			if t.depth == 0 && t.text != "(" && t.text != ")" && !t.is("ANALYZE") && !t.is("ANALYSE") && !t.is("VERBOSE") {
+				break
+			}
+		}
+		if !analyze || i == len(toks) {
+			return "", false
+		}
+		kind, _ = statementKind(toks[i:])
+		return kind, false
+	case "TABLE", "VALUES", "SHOW", "SET", "RESET", "DISCARD", "(",
+		"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE",
+		"DECLARE", "PREPARE", "DEALLOCATE", "LOCK", "VACUUM", "ANALYZE", "ANALYSE", "REINDEX", "CLUSTER", "CHECKPOINT",
+		"LISTEN", "NOTIFY", "UNLISTEN", "FETCH", "MOVE", "CLOSE":
+		return "", false
 	}
-	return false
+	return kindDDL, false
+}
+
+// Transaction commands, as returned by txCommand.
+const (
+	txBegin      = "BEGIN"
+	txCommit     = "COMMIT"
+	txRollback   = "ROLLBACK"
+	txSavepoint  = "SAVEPOINT"
+	txRollbackTo = "ROLLBACK TO"
+	txRelease    = "RELEASE"
+)
+
+// txCommand returns the transaction command of a statement, or "". name is the
+// savepoint, and chain is set when a new transaction follows at once.
+func (st sqlStatement) txCommand() (command, name string, chain bool) {
+	toks := st.toks
+	last := toks[len(toks)-1]
+	chain = len(toks) > 1 && last.is("CHAIN") && !toks[len(toks)-2].is("NO")
+	switch strings.ToUpper(toks[0].text) {
+	case "BEGIN", "START":
+		return txBegin, "", false
+	case "COMMIT", "END":
+		if len(toks) > 1 && toks[1].is("PREPARED") {
+			return "", "", false
+		}
+		return txCommit, "", chain
+	case "ROLLBACK", "ABORT":
+		for _, t := range toks[1:] {
+			if t.is("PREPARED") {
+				return "", "", false
+			}
+			if t.is("TO") {
+				return txRollbackTo, last.name(), false
+			}
+		}
+		return txRollback, "", chain
+	case "SAVEPOINT":
+		return txSavepoint, last.name(), false
+	case "RELEASE":
+		return txRelease, last.name(), false
+	}
+	return "", "", false
 }

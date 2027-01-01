@@ -8,7 +8,17 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/sibasismukherjee/pgview/internal/config"
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
+
+func mustWhere(t *testing.T, g gridState, columns []columnInfo) string {
+	t.Helper()
+	where, err := g.where(columns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return where
+}
 
 func TestColumnFilterSQL(t *testing.T) {
 	for _, tc := range []struct {
@@ -16,13 +26,13 @@ func TestColumnFilterSQL(t *testing.T) {
 		sql, chip string
 	}{
 		{columnFilter{col: "a", op: "=", val: "it's"}, `"a" = 'it''s'`, `a = 'it''s'`},
-		{columnFilter{col: `we"ird`, op: "!=", val: "1"}, `"we""ird" <> '1'`, `we"ird != '1'`},
+		{columnFilter{col: `we"ird`, op: "!=", val: "1"}, `"we""ird" IS DISTINCT FROM '1'`, `we"ird != '1'`},
 		{columnFilter{col: "a", op: ">=", val: "5"}, `"a" >= '5'`, `a >= '5'`},
 		{columnFilter{col: "a", op: opIsNull, val: "ignored"}, `"a" IS NULL`, `a IS NULL`},
 		{columnFilter{col: "a", op: opIsNotNull}, `"a" IS NOT NULL`, `a IS NOT NULL`},
 		{columnFilter{col: "a", op: opLike, val: "x_y"}, `"a"::text ILIKE '%x\_y%'`, `a LIKE 'x_y'`},
 		{columnFilter{col: "a", op: opLike, val: "x%"}, `"a"::text ILIKE 'x%'`, `a LIKE 'x%'`},
-		{columnFilter{col: "a", op: "!=", val: "x", oid: 1009}, `NOT ('x' = ANY("a"))`, `a != 'x'`},
+		{columnFilter{col: "a", op: "!=", val: "x", oid: 1009}, `('x' = ANY("a")) IS NOT TRUE`, `a != 'x'`},
 	} {
 		if got := tc.f.sql(); got != tc.sql {
 			t.Errorf("sql = %s, want %s", got, tc.sql)
@@ -35,7 +45,7 @@ func TestColumnFilterSQL(t *testing.T) {
 
 func TestGridStateClauses(t *testing.T) {
 	var g gridState
-	if g.where(nil) != "" || g.orderBy() != "" || g.sortedBy() != "" {
+	if mustWhere(t, g, nil) != "" || g.orderBy(db.Table{Kind: "r"}) != "" || g.sortedBy() != "" {
 		t.Error("an empty state must have no clauses")
 	}
 	g = gridState{
@@ -43,11 +53,25 @@ func TestGridStateClauses(t *testing.T) {
 		filters: []columnFilter{{col: "b", op: opIsNull}, {col: "c", op: "=", val: "x"}},
 		sorts:   []columnSort{{col: "b"}, {col: "C", desc: true}},
 	}
-	if got := g.where([]columnInfo{{Name: "a"}}); !strings.HasSuffix(got, ` AND "b" IS NULL AND "c" = 'x'`) || !strings.HasPrefix(got, `"a"`) {
+	if got := mustWhere(t, g, []columnInfo{{Name: "a"}}); !strings.HasSuffix(got, ` AND "b" IS NULL AND "c" = 'x'`) || !strings.HasPrefix(got, `"a"`) {
 		t.Errorf("where = %s", got)
 	}
-	if got := g.orderBy(); got != `"b" ASC, "C" DESC` {
-		t.Errorf("orderBy = %s", got)
+	// The primary key comes last, so that every row has one place.
+	for _, tc := range []struct {
+		table  db.Table
+		want   string
+		stable bool
+	}{
+		{db.Table{Kind: "r", PK: []string{"id", "b"}}, `"b" ASC, "C" DESC, "id"`, true},
+		{db.Table{Kind: "r"}, `"b" ASC, "C" DESC, tableoid, ctid`, true},
+		{db.Table{Kind: "v"}, `"b" ASC, "C" DESC`, false},
+	} {
+		if got := g.orderBy(tc.table); got != tc.want || g.stableOrder(tc.table) != tc.stable {
+			t.Errorf("orderBy(%+v) = %s", tc.table, got)
+		}
+	}
+	if (gridState{}).stableOrder(db.Table{Kind: "r"}) || (gridState{}).orderBy(db.Table{PK: []string{"id"}}) != `"id"` {
+		t.Error("order without sorting")
 	}
 	if got := g.sortedBy(); got != "b ASC, C DESC" {
 		t.Errorf("sortedBy = %s", got)
@@ -60,7 +84,7 @@ func TestGridStateClauses(t *testing.T) {
 // Free text is OR-ed across the columns, which must not swallow later filters.
 func TestGridStateWhere_FreeTextIsGrouped(t *testing.T) {
 	g := gridState{filter: "foo", filters: []columnFilter{{col: "a", op: opIsNull}}}
-	got := g.where([]columnInfo{{Name: "a"}, {Name: "b"}})
+	got := mustWhere(t, g, []columnInfo{{Name: "a"}, {Name: "b"}})
 	if !strings.HasPrefix(got, "(") || !strings.HasSuffix(got, `) AND "a" IS NULL`) {
 		t.Errorf("where = %s", got)
 	}
@@ -116,7 +140,7 @@ func TestSearchBookmarks(t *testing.T) {
 	}
 	for _, q := range []string{"", "ord", "é"} {
 		name := "[red] Ordérs"
-		_, pos := fuzzyScore(q, strings.ToLower(name))
+		_, pos := fuzzyScore(q, name)
 		view := tview.NewTextView().SetDynamicColors(true).SetText(highlightMatch(name, pos))
 		if got := strings.TrimSpace(view.GetText(true)); got != name {
 			t.Errorf("highlight %q shows %q", q, got)

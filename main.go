@@ -24,8 +24,8 @@ func main() {
 	proxyURL := flag.String("url", "", "PostgreSQL proxy/connection URL (host:port or postgres://host:port/dbname)")
 	username := flag.String("username", "", "Database username")
 	password := flag.String("password", "", "Database password (prompted if omitted)")
-	dbname := flag.String("dbname", "postgres", "Database name")
-	sslmode := flag.String("sslmode", "prefer", "SSL mode (disable|allow|prefer|require)")
+	dbname := flag.String("dbname", "", "Database name (default postgres, or the one in the URL)")
+	sslmode := flag.String("sslmode", "", "SSL mode ("+strings.Join(config.SSLModes, "|")+"; default prefer, or the one in the URL)")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	dmlConfirm := flag.Int("dml-confirm", -999, "DML confirmation row threshold (0=disable, -1=always; overrides config.yml)")
 	auditFlag := flag.Bool("audit", false, "Start session with audit logging pre-enabled")
@@ -34,7 +34,11 @@ func main() {
 	flag.Parse()
 
 	// Resolve config: config.yml < PGVIEW_AUDIT_DIR env < -audit-dir flag.
-	cfg := tui.LoadConfig()
+	cfg, err := tui.LoadConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(2)
+	}
 	if envDir := os.Getenv("PGVIEW_AUDIT_DIR"); envDir != "" {
 		cfg.AuditDir = envDir
 	}
@@ -64,7 +68,7 @@ func main() {
 
 	// Without connection details, pick a saved connection. The prompts below
 	// remain for partial flags and for input piped from a script.
-	if !connectionFlagSet(flag.CommandLine) && term.IsTerminal(int(os.Stdin.Fd())) {
+	if !flagSet(flag.CommandLine, "url", "username", "password", "dbname", "sslmode") && term.IsTerminal(int(os.Stdin.Fd())) {
 		tui.Run(nil, version, cfg, auditEnabled)
 		return
 	}
@@ -76,20 +80,20 @@ func main() {
 		line, _ := r.ReadString('\n')
 		*proxyURL = strings.TrimSpace(line)
 	}
-	if *username == "" {
+	needs := db.Missing(*proxyURL, *username, *password, *dbname)
+	if needs.User {
 		fmt.Print("Username: ")
 		line, _ := r.ReadString('\n')
 		*username = strings.TrimSpace(line)
 	}
-	// Prompt for dbname only when the URL is not a full DSN (no embedded database).
-	if *dbname == "postgres" && !strings.HasPrefix(*proxyURL, "postgres://") && !strings.HasPrefix(*proxyURL, "postgresql://") {
+	if needs.DBName {
 		fmt.Print("Database [postgres]: ")
 		line, _ := r.ReadString('\n')
-		if name := strings.TrimSpace(line); name != "" {
-			*dbname = name
+		if *dbname = strings.TrimSpace(line); *dbname == "" {
+			*dbname = config.DefaultDBName
 		}
 	}
-	if *password == "" {
+	if needs.Password {
 		fmt.Print("Password: ")
 		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
 		if err != nil {

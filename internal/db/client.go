@@ -2,10 +2,11 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,13 +21,18 @@ type Client struct {
 
 	ctx    context.Context // parent of every statement; cancelled by Close
 	cancel context.CancelFunc
-	// inUse is read-locked while a statement runs, so the connection is never
-	// closed underneath a background goroutine that is still using it.
-	inUse sync.RWMutex
+	// turn holds one token while the connection is in use, because it can only
+	// run one statement at a time. See Exclusive.
+	turn     chan struct{}
+	txStatus atomic.Int32 // transaction status after the last statement
 
 	timeout     time.Duration // limit per statement; 0 = none
 	cancelGrace time.Duration // see defaultCancelGrace
 }
+
+// Null stands for a missing value (SQL NULL) in query results. PostgreSQL never
+// sends a zero byte in a value, so it cannot be mistaken for the text "NULL".
+const Null = "\x00NULL"
 
 // QueryResult holds column names and string-formatted rows.
 type QueryResult struct {
@@ -60,46 +66,94 @@ func ConnectContext(ctx context.Context, proxyURL, username, password, dbname, s
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{conn: conn, DSN: dsn, cancelGrace: defaultCancelGrace}
+	c := &Client{conn: conn, DSN: dsn, cancelGrace: defaultCancelGrace, turn: make(chan struct{}, 1)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	c.noteStatus()
 	return c, nil
 }
 
+func isURL(s string) bool {
+	return strings.HasPrefix(s, "postgres://") || strings.HasPrefix(s, "postgresql://")
+}
+
+// Needs says which connection details are neither in the address nor in the
+// other arguments.
+type Needs struct{ User, Password, DBName bool }
+
+// Missing returns what has to be asked for before Connect.
+func Missing(proxyURL, username, password, dbname string) Needs {
+	needs := Needs{User: username == "", Password: password == "", DBName: dbname == ""}
+	if !isURL(proxyURL) {
+		return needs
+	}
+	needs.DBName = false // buildDSN has a default
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		return Needs{} // for example several hosts; pgx reports what it cannot use
+	}
+	q := u.Query()
+	user := u.User.Username()
+	if user == "" {
+		user = q.Get("user")
+	}
+	needs.User = needs.User && user == ""
+	// The password in the URL belongs to the user in the URL.
+	if _, ok := u.User.Password(); (ok || q.Has("password")) && (username == "" || username == user) {
+		needs.Password = false
+	}
+	return needs
+}
+
+// buildDSN combines the address, which is a URL or host[:port], with the other
+// arguments. An argument that is not empty wins over the same part of the URL;
+// other parameters of the URL are kept.
 func buildDSN(proxyURL, username, password, dbname, sslmode string) string {
-	// Already a full postgres DSN — inject credentials if missing.
-	if strings.HasPrefix(proxyURL, "postgres://") || strings.HasPrefix(proxyURL, "postgresql://") {
+	if isURL(proxyURL) {
 		u, err := url.Parse(proxyURL)
-		if err == nil {
-			if username != "" {
-				u.User = url.UserPassword(username, password)
-			}
-			if dbname != "" && (u.Path == "" || u.Path == "/") {
-				u.Path = "/" + dbname
-			}
-			q := u.Query()
-			if sslmode != "" {
-				q.Set("sslmode", sslmode)
-			}
-			u.RawQuery = q.Encode()
-			return u.String()
+		if err != nil {
+			return proxyURL // for example several hosts; pgx can read more than net/url
 		}
+		q := u.Query()
+		if username != "" {
+			q.Del("user")
+			if old, ok := u.User.Password(); ok && password == "" && u.User.Username() == username {
+				password = old
+			}
+			u.User = url.UserPassword(username, password)
+			if password != "" {
+				q.Del("password")
+			}
+		} else if password != "" {
+			q.Del("password")
+			u.User = url.UserPassword(u.User.Username(), password)
+		}
+		if dbname != "" {
+			q.Del("dbname")
+			q.Del("database")
+			u.Path, u.RawPath = "/"+dbname, ""
+		}
+		if sslmode != "" {
+			q.Set("sslmode", sslmode)
+		}
+		if strings.Trim(u.Path, "/") == "" && !q.Has("dbname") && !q.Has("database") {
+			u.Path = "/postgres"
+		}
+		u.RawQuery = q.Encode()
+		return u.String()
 	}
 
-	// Treat as host or host:port.
-	host := proxyURL
-	port := "5432"
+	host, port := proxyURL, "5432"
 	if idx := strings.LastIndex(proxyURL, ":"); idx != -1 {
 		// Distinguish host:port from IPv6 [::1]:5432.
 		if !strings.Contains(proxyURL[idx:], "]") {
-			host = proxyURL[:idx]
-			port = proxyURL[idx+1:]
+			host, port = proxyURL[:idx], proxyURL[idx+1:]
 		}
 	}
-
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
-		url.QueryEscape(username),
-		url.QueryEscape(password),
-		host, port, dbname, sslmode)
+	u := url.URL{Scheme: "postgres", User: url.UserPassword(username, password), Host: host + ":" + port, Path: "/" + dbname}
+	if sslmode != "" {
+		u.RawQuery = url.Values{"sslmode": {sslmode}}.Encode()
+	}
+	return u.String()
 }
 
 // Close cancels any running statement and closes the underlying connection.
@@ -111,10 +165,11 @@ func (c *Client) Close() {
 // CloseWhenIdle waits for running statements to finish, then closes the
 // underlying connection.
 func (c *Client) CloseWhenIdle() {
-	c.inUse.Lock()
-	defer c.inUse.Unlock()
+	c.turn <- struct{}{}
+	defer func() { <-c.turn }()
 	c.cancel()
 	_ = c.conn.Close(context.Background())
+	c.noteStatus()
 }
 
 // CurrentDB returns the name of the connected database.
@@ -145,76 +200,74 @@ func (c *Client) ListTables() (*QueryResult, error) {
 	`)
 }
 
-// DescribeTable returns column info for a given table.
+// literal quotes s as a SQL string.
+func literal(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// DescribeTable returns column info for a given table. filled_in is YES for
+// columns that the database always fills in itself: identity and generated
+// columns, and those with a sequence as default.
 func (c *Client) DescribeTable(schema, table string) (*QueryResult, error) {
 	if schema == "" {
 		schema = "public"
 	}
-	sql := fmt.Sprintf(`
+	return c.Query(fmt.Sprintf(`
 		SELECT
 			column_name,
 			data_type,
 			COALESCE(character_maximum_length::text, numeric_precision::text, '') AS length,
 			is_nullable,
 			COALESCE(column_default, '') AS column_default,
-			udt_name
+			udt_name,
+			CASE WHEN is_identity = 'YES' OR is_generated = 'ALWAYS' OR column_default LIKE 'nextval(%%'
+				THEN 'YES' ELSE 'NO' END AS filled_in,
+			CASE WHEN is_generated = 'ALWAYS' THEN 'GENERATED'
+				WHEN identity_generation = 'ALWAYS' THEN 'IDENTITY' ELSE '' END AS always
 		FROM information_schema.columns
-		WHERE table_schema = '%s' AND table_name = '%s'
+		WHERE table_schema = %s AND table_name = %s
 		ORDER BY ordinal_position
-	`, schema, table)
-	return c.Query(sql)
+	`, literal(schema), literal(table)))
 }
 
-// TableInfo returns a quick metadata summary for a table without a full table
-// scan: estimated row count from planner stats, primary key columns, and the
-// number of indexes. Errors are silently ignored — callers treat missing data
-// as informational only.
-func (c *Client) TableInfo(schema, table string) (estRows int64, pkCols string, idxCount int64) {
-	if r, err := c.Query(fmt.Sprintf(
-		`SELECT reltuples::bigint FROM pg_class c
-		 JOIN pg_namespace n ON c.relnamespace = n.oid
-		 WHERE n.nspname = '%s' AND c.relname = '%s'`, schema, table,
-	)); err == nil && len(r.Rows) > 0 {
-		_, _ = fmt.Sscanf(r.Rows[0][0], "%d", &estRows)
-	}
-	if r, err := c.Query(fmt.Sprintf(
-		`SELECT COALESCE(string_agg(kcu.column_name, ', ' ORDER BY kcu.ordinal_position), '')
-		 FROM information_schema.table_constraints tc
-		 JOIN information_schema.key_column_usage kcu
-		   USING (constraint_name, table_schema, table_name)
-		 WHERE tc.constraint_type = 'PRIMARY KEY'
-		   AND tc.table_schema = '%s' AND tc.table_name = '%s'`, schema, table,
-	)); err == nil && len(r.Rows) > 0 {
-		pkCols = r.Rows[0][0]
-	}
-	if r, err := c.Query(fmt.Sprintf(
-		`SELECT COUNT(*) FROM pg_indexes
-		 WHERE schemaname = '%s' AND tablename = '%s'`, schema, table,
-	)); err == nil && len(r.Rows) > 0 {
-		_, _ = fmt.Sscanf(r.Rows[0][0], "%d", &idxCount)
-	}
-	return
+// Table is a summary of a table or view.
+type Table struct {
+	EstRows int64    // planner estimate; -1 if unknown
+	PK      []string // primary key columns in key order
+	Indexes int64
+	Kind    string // pg_class.relkind: r table, p partitioned, v view, …
 }
 
-// PrimaryKey returns the primary key columns of a table, or none.
-func (c *Client) PrimaryKey(schema, table string) ([]string, error) {
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	r, err := c.Query(fmt.Sprintf(`
-		SELECT a.attname
-		FROM pg_index i
-		JOIN pg_class c ON c.oid = i.indrelid
+// TableInfo returns a summary of a table without scanning it. A table that does
+// not exist gives the zero value.
+func (c *Client) TableInfo(schema, table string) (Table, error) {
+	var info Table
+	err := c.Exclusive(context.Background(), func(s *Session) (err error) {
+		info, err = s.TableInfo(schema, table)
+		return err
+	})
+	return info, err
+}
+
+// TableInfo is Client.TableInfo within a session.
+func (s *Session) TableInfo(schema, table string) (info Table, err error) {
+	r, err := s.Query(fmt.Sprintf(`
+		SELECT c.reltuples::bigint, c.relkind,
+			(SELECT count(*) FROM pg_index i WHERE i.indrelid = c.oid),
+			(SELECT COALESCE(json_agg(a.attname ORDER BY k.pos), '[]')
+			 FROM pg_index i
+			 CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY k(attnum, pos)
+			 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+			 WHERE i.indrelid = c.oid AND i.indisprimary)
+		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
-		WHERE i.indisprimary AND n.nspname = %s AND c.relname = %s
-		ORDER BY a.attnum`, quote(schema), quote(table)))
-	if err != nil {
-		return nil, err
+		WHERE n.nspname = %s AND c.relname = %s`, literal(schema), literal(table)))
+	if err != nil || len(r.Rows) == 0 {
+		return Table{}, err
 	}
-	cols := make([]string, len(r.Rows))
-	for i, row := range r.Rows {
-		cols[i] = row[0]
-	}
-	return cols, nil
+	row := r.Rows[0]
+	info.Kind = row[1]
+	_, _ = fmt.Sscan(row[0], &info.EstRows)
+	_, _ = fmt.Sscan(row[2], &info.Indexes)
+	return info, json.Unmarshal([]byte(row[3]), &info.PK)
 }
 
 // ListSchemas returns all non-system schemas.
@@ -227,15 +280,59 @@ func (c *Client) ListSchemas() (*QueryResult, error) {
 	`)
 }
 
-// Query executes any SQL and returns a QueryResult.
-func (c *Client) Query(sql string) (*QueryResult, error) {
-	c.inUse.RLock()
-	defer c.inUse.RUnlock()
-	var result *QueryResult
-	err := c.withTimeout(func(ctx context.Context) (err error) {
-		result, err = c.query(ctx, sql)
+// Session is the exclusive use of a connection for several statements.
+type Session struct {
+	c    *Client
+	stop context.Context
+}
+
+// Exclusive runs fn while no other goroutine can use the connection, which
+// keeps a transaction free of foreign statements. When stop is done, the
+// running statement is cancelled and no other one starts, see Session.Finish.
+// fn must only use the session, and not the methods of the client.
+func (c *Client) Exclusive(stop context.Context, fn func(s *Session) error) error {
+	select {
+	case c.turn <- struct{}{}:
+	case <-stop.Done():
+		return ErrCancelled
+	}
+	defer func() { <-c.turn }()
+	return fn(&Session{c: c, stop: stop})
+}
+
+// Query executes any SQL and returns a QueryResult. It waits while another
+// goroutine uses the connection.
+func (c *Client) Query(sql string) (result *QueryResult, err error) {
+	err = c.Exclusive(context.Background(), func(s *Session) error {
+		result, err = s.Query(sql)
 		return err
 	})
+	return result, err
+}
+
+// Query executes any SQL and returns a QueryResult.
+func (s *Session) Query(sql string) (*QueryResult, error) { return s.run(s.stop, sql) }
+
+// Finish is Query for statements that end a transaction or savepoint. They must
+// run even after the user has cancelled.
+func (s *Session) Finish(sql string) error {
+	_, err := s.run(context.Background(), sql)
+	return err
+}
+
+// InTransaction is Client.InTransaction within a session.
+func (s *Session) InTransaction() bool { return s.c.InTransaction() }
+
+// Closed reports whether the connection is gone.
+func (s *Session) Closed() bool { return s.c.conn.IsClosed() }
+
+func (s *Session) run(stop context.Context, sql string) (*QueryResult, error) {
+	var result *QueryResult
+	err := s.c.runStatement(stop, func(ctx context.Context) (err error) {
+		result, err = s.c.query(ctx, sql)
+		return err
+	})
+	s.c.noteStatus()
 	if err != nil {
 		return nil, formatPgError(err)
 	}
@@ -270,26 +367,31 @@ func (c *Client) query(ctx context.Context, sql string) (*QueryResult, error) {
 	return result, nil
 }
 
-// Exec executes a statement that returns no rows (INSERT/UPDATE/DELETE).
+// Exec executes a statement and returns its command tag.
 func (c *Client) Exec(sql string) (string, error) {
-	c.inUse.RLock()
-	defer c.inUse.RUnlock()
-	var tag pgconn.CommandTag
-	err := c.withTimeout(func(ctx context.Context) (err error) {
-		tag, err = c.conn.Exec(ctx, sql)
-		return err
-	})
+	r, err := c.Query(sql)
 	if err != nil {
-		return "", formatPgError(err)
+		return "", err
 	}
-	return tag.String(), nil
+	return r.Tag, nil
+}
+
+// noteStatus remembers the transaction status for other goroutines.
+func (c *Client) noteStatus() {
+	status := c.conn.PgConn().TxStatus()
+	if c.conn.IsClosed() {
+		status = 'I'
+	}
+	c.txStatus.Store(int32(status))
 }
 
 // InTransaction reports whether a transaction block is open, including a failed
 // one.
-func (c *Client) InTransaction() bool {
-	return c.conn.PgConn().TxStatus() != 'I'
-}
+func (c *Client) InTransaction() bool { return c.txStatus.Load() != 'I' }
+
+// TransactionFailed reports whether the open transaction has failed and can only
+// be rolled back.
+func (c *Client) TransactionFailed() bool { return c.txStatus.Load() == 'E' }
 
 func formatPgError(err error) error {
 	if pgErr, ok := err.(*pgconn.PgError); ok {
@@ -309,7 +411,7 @@ func formatPgError(err error) error {
 // sends every value as text, so no type needs decoding.
 func displayValue(raw []byte, oid uint32) string {
 	if raw == nil {
-		return "NULL"
+		return Null
 	}
 	if oid == pgtype.BoolOID {
 		if string(raw) == "t" {

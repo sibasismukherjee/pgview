@@ -22,18 +22,27 @@ var testColsTyped = []columnInfo{
 	{Name: "score"},
 }
 
+func mustParse(t *testing.T, input string, columns []columnInfo) string {
+	t.Helper()
+	where, err := parseFilter(input, columns)
+	if err != nil {
+		t.Fatalf("parseFilter(%q): %v", input, err)
+	}
+	return where
+}
+
 func TestParseFilterEmpty(t *testing.T) {
-	if got := parseFilter("", testCols); got != "" {
+	if got := mustParse(t, "", testCols); got != "" {
 		t.Errorf("expected empty, got %q", got)
 	}
-	if got := parseFilter("   ", testCols); got != "" {
+	if got := mustParse(t, "   ", testCols); got != "" {
 		t.Errorf("expected empty for whitespace, got %q", got)
 	}
 }
 
 func TestParseFilterEquals(t *testing.T) {
 	// Exact match — no wildcards added automatically.
-	got := parseFilter("tags=ae", testCols)
+	got := mustParse(t, "tags=ae", testCols)
 	want := `"tags"::text ILIKE 'ae'`
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -42,7 +51,7 @@ func TestParseFilterEquals(t *testing.T) {
 
 func TestParseFilterEqualsSubstring(t *testing.T) {
 	// User supplies wildcards explicitly for substring match.
-	got := parseFilter("tags=%ae%", testCols)
+	got := mustParse(t, "tags=%ae%", testCols)
 	want := `"tags"::text ILIKE '%ae%'`
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -50,15 +59,15 @@ func TestParseFilterEqualsSubstring(t *testing.T) {
 }
 
 func TestParseFilterNotEquals(t *testing.T) {
-	got := parseFilter("status!=active", testCols)
-	want := `"status"::text NOT ILIKE 'active'`
+	got := mustParse(t, "status!=active", testCols)
+	want := `("status"::text ILIKE 'active') IS NOT TRUE`
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
 func TestParseFilterGreaterThan(t *testing.T) {
-	got := parseFilter("score>100", testCols)
+	got := mustParse(t, "score>100", testCols)
 	want := `"score" > '100'`
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -66,7 +75,7 @@ func TestParseFilterGreaterThan(t *testing.T) {
 }
 
 func TestParseFilterLessThanOrEqual(t *testing.T) {
-	got := parseFilter("score<=50", testCols)
+	got := mustParse(t, "score<=50", testCols)
 	want := `"score" <= '50'`
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -74,7 +83,7 @@ func TestParseFilterLessThanOrEqual(t *testing.T) {
 }
 
 func TestParseFilterFreeText(t *testing.T) {
-	got := parseFilter("hello", testCols)
+	got := mustParse(t, "hello", testCols)
 	// should produce an OR across all columns
 	if !strings.Contains(got, "ILIKE '%hello%'") {
 		t.Errorf("free text should produce ILIKE, got %q", got)
@@ -85,7 +94,7 @@ func TestParseFilterFreeText(t *testing.T) {
 }
 
 func TestParseFilterMultipleTerms(t *testing.T) {
-	got := parseFilter("tags=ae status=active", testCols)
+	got := mustParse(t, "tags=ae status=active", testCols)
 	if !strings.Contains(got, " AND ") {
 		t.Errorf("multiple terms should be AND-ed, got %q", got)
 	}
@@ -97,19 +106,9 @@ func TestParseFilterMultipleTerms(t *testing.T) {
 	}
 }
 
-func TestParseFilterUnknownColumn(t *testing.T) {
-	// col=val always produces a column filter regardless of whether the column
-	// is in testCols; if it doesn't exist, PostgreSQL surfaces a clear error.
-	got := parseFilter("bogus=val", testCols)
-	want := `"bogus"::text ILIKE 'val'`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
 func TestParseFilterSQLInjection(t *testing.T) {
 	// Single quotes in value must be escaped
-	got := parseFilter("name=O'Brien", testCols)
+	got := mustParse(t, "name=O'Brien", testCols)
 	if strings.Contains(got, "O'Brien") {
 		t.Errorf("unescaped single quote in output: %q", got)
 	}
@@ -119,7 +118,7 @@ func TestParseFilterSQLInjection(t *testing.T) {
 }
 
 func TestParseFilterQuotedValue(t *testing.T) {
-	got := parseFilter(`name="john doe"`, testCols)
+	got := mustParse(t, `name="john doe"`, testCols)
 	want := `"name"::text ILIKE 'john doe'`
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -127,7 +126,7 @@ func TestParseFilterQuotedValue(t *testing.T) {
 }
 
 func TestParseFilterWildcards(t *testing.T) {
-	// % and _ are passed through as ILIKE wildcards — the user controls them.
+	// Only % is a wildcard.
 	tests := []struct {
 		input string
 		want  string
@@ -140,13 +139,14 @@ func TestParseFilterWildcards(t *testing.T) {
 		{"tags=%eg", `"tags"::text ILIKE '%eg'`},
 		// trailing digit+wildcard
 		{"name=100%", `"name"::text ILIKE '100%'`},
-		// underscore wildcard (single char)
-		{"name=jo_n", `"name"::text ILIKE 'jo_n'`},
+		// an underscore and a backslash stand for themselves
+		{"name=jo_n", `"name"::text ILIKE 'jo\_n'`},
+		{`name=a\b`, `"name"::text ILIKE 'a\\b'`},
 		// exact — no wildcards at all
 		{"tags=eg", `"tags"::text ILIKE 'eg'`},
 	}
 	for _, tt := range tests {
-		got := parseFilter(tt.input, testCols)
+		got := mustParse(t, tt.input, testCols)
 		if got != tt.want {
 			t.Errorf("parseFilter(%q): got %q, want %q", tt.input, got, tt.want)
 		}
@@ -181,69 +181,62 @@ func TestSQLLiteralLike(t *testing.T) {
 
 func TestParseFilterNoColumns(t *testing.T) {
 	// With no known columns, free text returns ""
-	got := parseFilter("hello", nil)
+	got := mustParse(t, "hello", nil)
 	if got != "" {
 		t.Errorf("no columns: expected empty, got %q", got)
 	}
 }
 
-func TestParseFilterArrayColumn(t *testing.T) {
-	// text[] column (OID 1009): exact match uses = ANY.
-	got := parseFilter("tags=eg", testColsTyped)
-	want := `'eg' = ANY("tags")`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+func TestParseFilterNames(t *testing.T) {
+	cols := []columnInfo{{Name: "Full Name"}, {Name: "id"}, {Name: "ID"}, {Name: `a"b`}, {Name: "x.y"}}
+	for input, want := range map[string]string{
+		`"Full Name"=x`:     `"Full Name"::text ILIKE 'x'`,
+		`"full name"="a b"`: `"Full Name"::text ILIKE 'a b'`, // case does not matter
+		"ID=1":              `"ID"::text ILIKE '1'`,          // but an exact name wins
+		"id=1":              `"id"::text ILIKE '1'`,
+		"Id=1":              `"id"::text ILIKE '1'`,
+		`"a""b">1`:          `"a""b" > '1'`,
+		"x.y<>1":            `("x.y"::text ILIKE '1') IS NOT TRUE`,
+		"id=":               `"id"::text ILIKE ''`,
+		"id=a=b":            `"id"::text ILIKE 'a=b'`,
+	} {
+		if got := mustParse(t, input, cols); got != want {
+			t.Errorf("%s: got %s, want %s", input, got, want)
+		}
+	}
+	if got := mustParse(t, `"a=b"`, []columnInfo{{Name: "id"}}); !strings.Contains(got, "'%a=b%'") {
+		t.Errorf("text in quotes must be searched for, got %s", got)
 	}
 }
 
-func TestParseFilterArrayColumnSubstring(t *testing.T) {
-	// text[] column with wildcard falls back to EXISTS+unnest+ILIKE.
-	got := parseFilter("tags=%eg%", testColsTyped)
-	want := `EXISTS (SELECT 1 FROM unnest("tags") _t WHERE _t::text ILIKE '%eg%')`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+// A filter that cannot be read must not look like one without results.
+func TestParseFilterErrors(t *testing.T) {
+	for input, want := range map[string]string{
+		"bogus=val":      "no column bogus",
+		`"no such"=val`:  "no column no such",
+		"=x":             "cannot read",
+		"name = x":       "cannot read",
+		`name="open`:     "not closed",
+		"name=a other=b": "no column other",
+	} {
+		if got, err := parseFilter(input, testCols); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %q, %v; want %q", input, got, err, want)
+		}
 	}
 }
 
-func TestParseFilterArrayColumnNegate(t *testing.T) {
-	got := parseFilter("tags!=eg", testColsTyped)
-	want := `NOT ('eg' = ANY("tags"))`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+func TestParseFilterTypedColumns(t *testing.T) {
+	const element = `EXISTS (SELECT 1 FROM unnest("tags") _t WHERE _t::text ILIKE 'eg')`
+	for input, want := range map[string]string{
+		"tags=eg":    element,
+		"tags!=eg":   "(" + element + ") IS NOT TRUE",
+		"name=alice": `"name"::text ILIKE 'alice'`,
+	} {
+		if got := mustParse(t, input, testColsTyped); got != want {
+			t.Errorf("%s: got %s, want %s", input, got, want)
+		}
 	}
-}
-
-func TestParseFilterJSONBColumn(t *testing.T) {
-	// jsonb column (OID 3802): exact match uses @> jsonb_build_array.
-	got := parseFilter("meta=foo", testColsTyped)
-	want := `"meta" @> jsonb_build_array('foo'::text)`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
-func TestParseFilterJSONBColumnSubstring(t *testing.T) {
-	// jsonb column with wildcard uses EXISTS+jsonb_array_elements_text+ILIKE.
-	got := parseFilter("meta=%foo%", testColsTyped)
-	want := `EXISTS (SELECT 1 FROM jsonb_array_elements_text("meta") _t WHERE _t ILIKE '%foo%')`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
-func TestParseFilterJSONBColumnNegate(t *testing.T) {
-	got := parseFilter("meta!=foo", testColsTyped)
-	want := `NOT ("meta" @> jsonb_build_array('foo'::text))`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
-func TestParseFilterScalarWithOID(t *testing.T) {
-	// Scalar column (OID 0 / unknown) still uses ::text ILIKE.
-	got := parseFilter("name=alice", testColsTyped)
-	want := `"name"::text ILIKE 'alice'`
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+	if got := mustParse(t, "meta=foo", testColsTyped); !strings.Contains(got, "jsonb_typeof") || !strings.Contains(got, "#>> '{}' ILIKE 'foo'") {
+		t.Errorf("jsonb: got %s", got)
 	}
 }

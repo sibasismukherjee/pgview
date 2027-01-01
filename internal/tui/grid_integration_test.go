@@ -73,7 +73,7 @@ func TestGridSort(t *testing.T) {
 	ui.waitFor("amount ↓2")
 	ui.waitFor("Sorted by: Status ASC, amount DESC")
 	app.tv.QueueUpdate(func() {
-		if want := `ORDER BY "Status" ASC, "amount" DESC`; !strings.HasSuffix(app.exportSQL, want) {
+		if want := `ORDER BY "Status" ASC, "amount" DESC, "id"`; !strings.HasSuffix(app.exportSQL, want) {
 			t.Errorf("export does not keep the order: %s", app.exportSQL)
 		}
 	})
@@ -176,10 +176,10 @@ func TestGridFilterTypes(t *testing.T) {
 		{"info", "=", `{"k": 1}`, "2"},
 		{"info", opLike, `"k"`, "2"},
 		{"tags", "=", "b", "13"},
-		{"tags", "!=", "a", "34"},
+		{"tags", "!=", "a", "234"},
 		{"tags", opLike, "A", "1"},
 		{"Status", opLike, "OPE", "13"},
-		{"Status", "!=", "open", "2"},
+		{"Status", "!=", "open", "24"},
 		{"Status", opIsNotNull, "", "123"},
 		{"amount", "<=", "10", "24"},
 		{"amount", "=", "30.0", "1"},
@@ -227,7 +227,7 @@ func TestGridColumnCursor(t *testing.T) {
 		for i := range cols {
 			cols[i] = "'" + strings.Repeat("v", 12) + "' AS col" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		}
-		app.doRunSQL("SELECT "+strings.Join(cols, ", "), "")
+		app.doRunSQL("SELECT " + strings.Join(cols, ", "))
 	})
 	ui.waitFor("SQL Result")
 	column(0)

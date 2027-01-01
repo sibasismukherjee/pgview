@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/sibasismukherjee/pgview/internal/audit"
+	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
 // ensureDataPage creates dataWidget, sqlBarView, and dataPageFlex on first call
@@ -54,66 +56,70 @@ func (app *App) ensureDataPage() {
 			app.resetGrid()
 			app.showTableList()
 			return nil
-		case event.Key() == tcell.KeyLeft || event.Rune() == 'h':
+		case event.Key() == tcell.KeyLeft || typed(event) == 'h':
 			app.moveColumn(-1)
 			return nil
-		case event.Key() == tcell.KeyRight || event.Rune() == 'l':
+		case event.Key() == tcell.KeyRight || typed(event) == 'l':
 			app.moveColumn(1)
 			return nil
-		case event.Rune() == '/':
-			app.dataFilterPrompt()
+		case typed(event) == '/':
+			if app.gridIsTable() {
+				app.dataFilterPrompt()
+			}
 			return nil
-		case event.Rune() == 'F':
+		case typed(event) == 'F':
 			app.showFilterBar()
 			return nil
-		case event.Rune() == 's' || event.Rune() == 'S':
-			app.sortByColumn(event.Rune() == 'S')
+		case typed(event) == 's' || typed(event) == 'S':
+			app.sortByColumn(typed(event) == 'S')
 			return nil
-		case event.Rune() == 'c':
+		case typed(event) == 'c':
 			if app.gridIsTable() {
 				app.changeGrid(func(g *gridState) { *g = gridState{} })
 			}
 			return nil
-		case event.Rune() == 'n':
-			app.grid.offset += dataPageSize
-			_ = app.loadData()
+		case typed(event) == 'n':
+			app.movePage(dataPageSize)
 			return nil
-		case event.Rune() == 'p':
-			app.grid.offset -= dataPageSize
-			if app.grid.offset < 0 {
-				app.grid.offset = 0
-			}
-			_ = app.loadData()
+		case typed(event) == 'p':
+			app.movePage(-dataPageSize)
 			return nil
-		case event.Rune() == 'd':
+		case typed(event) == 'd':
 			app.showSchema()
 			return nil
-		case event.Rune() == 'r':
-			_ = app.loadData()
+		case typed(event) == 'r':
+			if app.dataIsTable {
+				app.tableInfo = nil // read the estimated rows again as well
+				app.loadData(nil)
+			} else {
+				app.executeWithGuards(app.lastSQL, true)
+			}
 			return nil
-		case event.Rune() == 'e':
+		case typed(event) == 'e':
 			app.openSQL(app.lastSQL)
 			return nil
-		case event.Rune() == 'g':
+		case typed(event) == 'g':
 			app.dataWidget.ScrollToBeginning()
 			app.selectCell(1, app.dataCol)
 			return nil
-		case event.Rune() == 'G':
+		case typed(event) == 'G':
 			app.dataWidget.ScrollToEnd()
 			app.selectCell(app.dataWidget.GetRowCount()-1, app.dataCol)
 			return nil
-		case event.Rune() == 'f':
+		case typed(event) == 'f':
 			app.showRowView()
 			return nil
-		case event.Rune() == 'E':
+		case typed(event) == 'E':
 			app.showExportPrompt()
 			return nil
-		case event.Rune() == 'y':
+		case typed(event) == 'y':
 			row, _ := app.dataWidget.GetSelection()
 			if row < 1 || row >= app.dataWidget.GetRowCount() {
 				return nil
 			}
-			app.clipCopy(nullToEmpty(app.dataGridCellValue(row, app.dataCol)))
+			if app.rowSelected() {
+				app.clipCopy(app.dataGridCellValue(row, app.dataCol))
+			}
 			return nil
 		}
 		return app.globalKeys(event)
@@ -123,131 +129,158 @@ func (app *App) ensureDataPage() {
 // showData loads and displays paginated rows for app.curTable.
 func (app *App) showData() {
 	app.ensureDataPage()
-
-	// Hide the SQL bar — this is a table browse, not a SQL result.
-	app.dataPageFlex.ResizeItem(app.sqlBarView, 0, 0)
-	app.sqlBarView.SetText("")
-
-	_ = app.loadData() // shows its error in the grid
-	app.selectCell(1, app.dataCol)
-	app.switchPage(pageData)
-	app.tv.SetFocus(app.dataWidget)
-	app.setTooltip(hotkeysData)
+	app.loadData(func(error) { // an error is shown in the grid
+		app.selectCell(1, app.dataCol)
+		app.switchPage(pageData)
+		app.tv.SetFocus(app.dataWidget)
+		app.setTooltip(hotkeysData)
+	})
 }
 
 // loadData runs the query for the current page of app.curTable and fills the
-// grid. An error is returned and also shown in the grid.
-func (app *App) loadData() error {
-	app.dataIsTable = true
-	t := app.dataWidget
-	t.Clear()
-
-	// Hide the SQL bar — table browse never shows it.
-	if app.dataPageFlex != nil {
-		app.dataPageFlex.ResizeItem(app.sqlBarView, 0, 0)
-		app.sqlBarView.SetText("")
-		app.chipsView.SetText(" " + filterChips(app.grid.filters))
-		app.dataPageFlex.ResizeItem(app.chipsView, min(len(app.grid.filters), 1), 0)
+// grid. done runs afterwards and may be nil. If the query fails while the grid
+// shows the table, the rows stay and the error is shown in the footer.
+func (app *App) loadData(done func(err error)) {
+	if done == nil {
+		done = func(error) {}
 	}
-
-	parts := strings.SplitN(app.curTable, ".", 2)
-	if len(parts) != 2 {
+	schema, table, ok := strings.Cut(app.curTable, ".")
+	if !ok {
 		err := fmt.Errorf("invalid table: %s", app.curTable)
-		t.SetCell(0, 0, errCell(err.Error()))
-		return err
+		app.loadFailed(err)
+		done(err)
+		return
 	}
-	schema, table := parts[0], parts[1]
-
-	all := fmt.Sprintf("SELECT * FROM %s.%s", pgIdent(schema), pgIdent(table))
-	whereClause := app.grid.where(app.tableColumns)
-	if whereClause != "" {
-		all += " WHERE " + whereClause
-	}
-	if order := app.grid.orderBy(); order != "" {
-		all += " ORDER BY " + order
-	}
-	sql := fmt.Sprintf("%s LIMIT %d OFFSET %d", all, dataPageSize, app.grid.offset)
-	app.lastSQL = sql
-
-	stmtType := audit.StmtSelect
-	if whereClause != "" {
-		stmtType = audit.StmtFilter
-	}
-	start := time.Now()
-	result, err := app.client.Query(sql)
-	dur := time.Since(start)
-	rows := -1
-	if err == nil && result != nil {
-		rows = len(result.Rows)
-	}
-	app.logAudit(audit.Record{
-		Type:     stmtType,
-		Schema:   schema,
-		Table:    table,
-		SQL:      sql,
-		Duration: dur,
-		Rows:     rows,
-		Err:      err,
-	})
+	grid, info := app.grid, app.tableInfo
+	where, err := grid.where(app.tableColumns)
 	if err != nil {
-		t.SetCell(0, 0, errCell(fmt.Sprintf("query error: %v", err)))
-		app.setHeader("Data", app.curTable)
-		return err
+		app.loadFailed(err)
+		done(err)
+		return
 	}
 
-	// exportSQL is only updated on a successful query so that a failed filter
-	// does not poison the export with a broken WHERE clause.
-	app.exportSQL = all
+	var all, sql string
+	var result *db.QueryResult
+	app.runInBackground("Loading "+app.curTable, func(stop context.Context) {
+		err = app.client.Exclusive(stop, func(s *db.Session) error {
+			if info == nil {
+				loaded, err := s.TableInfo(schema, table)
+				if err != nil {
+					return err
+				}
+				info = &loaded
+			}
+			all = fmt.Sprintf("SELECT * FROM %s.%s", pgIdent(schema), pgIdent(table))
+			stmtType := audit.StmtSelect
+			if where != "" {
+				all += " WHERE " + where
+				stmtType = audit.StmtFilter
+			}
+			if order := grid.orderBy(*info); order != "" {
+				all += " ORDER BY " + order
+			}
+			sql = fmt.Sprintf("%s LIMIT %d OFFSET %d", all, dataPageSize, grid.offset)
+
+			start := time.Now()
+			var err error
+			result, err = s.Query(sql)
+			rec := audit.Record{Type: stmtType, Schema: schema, Table: table, SQL: sql, Duration: time.Since(start), Rows: -1, Err: err}
+			if err == nil {
+				rec.Rows = len(result.Rows)
+			}
+			app.logAudit(rec)
+			return err
+		})
+	}, func() {
+		if err != nil {
+			app.loadFailed(err)
+		} else {
+			app.tableInfo = info
+			app.lastSQL, app.exportSQL = sql, all
+			app.showRows(result)
+		}
+		done(err)
+	})
+}
+
+// loadFailed shows why the rows could not be loaded.
+func (app *App) loadFailed(err error) {
+	if app.dataIsTable && len(app.tableColumns) > 0 {
+		app.footerError(err) // the rows, filters, and query stay as they were
+		return
+	}
+	app.dataIsTable = true
+	app.sqlResult = nil
+	app.exportSQL = ""
+	app.dataWidget.Clear()
+	app.hideBars()
+	app.dataWidget.SetCell(0, 0, errCell(tview.Escape(err.Error())))
+	app.setHeader("Data", tview.Escape(app.curTable))
+	app.setFooter("")
+}
+
+// hideBars hides the lines above the grid.
+func (app *App) hideBars() {
+	app.sqlBarView.SetText("")
+	app.dataPageFlex.ResizeItem(app.sqlBarView, 0, 0)
+	app.dataPageFlex.ResizeItem(app.chipsView, 0, 0)
+}
+
+// showRows fills the grid with a page of app.curTable.
+func (app *App) showRows(result *db.QueryResult) {
+	app.dataIsTable = true
+	app.sqlResult = nil
+	app.hideBars()
+	app.chipsView.SetText(" " + filterChips(app.grid.filters))
+	app.dataPageFlex.ResizeItem(app.chipsView, min(len(app.grid.filters), 1), 0)
 
 	// Cache column names and OIDs for filter parsing on subsequent loads.
 	app.tableColumns = make([]columnInfo, len(result.Columns))
 	for i, name := range result.Columns {
-		var oid uint32
-		if i < len(result.ColumnOIDs) {
-			oid = result.ColumnOIDs[i]
-		}
-		app.tableColumns[i] = columnInfo{Name: name, OID: oid}
+		app.tableColumns[i] = columnInfo{Name: name, OID: result.ColumnOIDs[i]}
+	}
+	app.fillGrid(result)
+	if len(result.Rows) == 0 {
+		app.dataWidget.SetCell(1, 0, errCell(" (no rows)"))
 	}
 
-	for col, name := range result.Columns {
-		t.SetCell(0, col, app.headerCell(col, name))
-	}
-	app.markColumn()
-
-	// Render rows with type-aware colours.
-	// SetReference stores the raw DB value so the row viewer can read it
-	// without being affected by the rendered display text (∅ for NULL, '' for "").
-	row := 1
-	for _, r := range result.Rows {
-		for col, v := range r {
-			var oid uint32
-			if col < len(result.ColumnOIDs) {
-				oid = result.ColumnOIDs[col]
-			}
-			t.SetCell(row, col, typedCell(v, oid).SetReference(v))
-		}
-		row++
-	}
-
-	if row == 1 {
-		t.SetCell(1, 0, errCell(" (no rows)"))
-	}
-
-	subtitle := fmt.Sprintf("[#6a6a6a]%s", app.curTable)
+	subtitle := "[#6a6a6a]" + tview.Escape(app.curTable)
 	if app.grid.offset > 0 {
 		subtitle += fmt.Sprintf("  [#569cd6]offset %d", app.grid.offset)
 	}
 	if app.grid.filter != "" {
-		subtitle += fmt.Sprintf("  [#9cdcfe]filter: %s", tview.Escape(app.grid.filter))
+		subtitle += "  [#9cdcfe]filter: " + tview.Escape(app.grid.filter)
 	}
 	app.setHeader("Data", subtitle)
-	rowCount := row - 1
-	app.dataRowCount = rowCount
-	app.setInfoStats(fmt.Sprintf("[#c8daf0]%d rows[-]  %s", rowCount, app.statsForCurrentTable()))
+	app.dataRowCount = len(result.Rows)
+	app.setInfoStats(fmt.Sprintf("[#c8daf0]%d rows[-]  [#6a6a6a]%s[-]", app.dataRowCount, statsText(*app.tableInfo)))
 	app.showGridFooter()
-	t.ScrollToBeginning()
+	app.dataWidget.ScrollToBeginning()
 	app.showColumn()
-	return nil
+}
+
+// fillGrid shows the header and the rows of a result.
+func (app *App) fillGrid(result *db.QueryResult) {
+	t := app.dataWidget
+	t.Clear()
+	for col, name := range result.Columns {
+		t.SetCell(0, col, app.headerCell(col, name))
+	}
+	app.markColumn()
+	// The reference holds the value from the database, so that other views do
+	// not depend on the text in the cell (∅ for NULL, '' for an empty string).
+	for row, r := range result.Rows {
+		for col, v := range r {
+			t.SetCell(row+1, col, typedCell(v, result.ColumnOIDs[col]).SetReference(v))
+		}
+	}
+}
+
+// rowSelected reports whether the selection is on a row with values. It is not
+// in an empty result, or after an error.
+func (app *App) rowSelected() bool {
+	row, _ := app.dataWidget.GetSelection()
+	return row >= 1 && row < app.dataWidget.GetRowCount() && app.dataWidget.GetCell(row, 0).GetReference() != nil
 }
 
 // headerCell returns the header of a data column. The reference holds the
@@ -269,17 +302,24 @@ func (app *App) headerCell(col int, name string) *tview.TableCell {
 // showGridFooter shows the conditions and sort order of the table.
 func (app *App) showGridFooter() {
 	var parts []string
-	if where := app.grid.where(app.tableColumns); where != "" {
+	if where, err := app.grid.where(app.tableColumns); err == nil && where != "" {
 		parts = append(parts, "WHERE "+where)
 	}
 	if order := app.grid.sortedBy(); order != "" {
 		parts = append(parts, "Sorted by: "+order)
 	}
-	if len(parts) == 0 {
-		app.setFooter("")
-		return
+	text := ""
+	if len(parts) > 0 {
+		text = "[#6a6a6a]" + tview.Escape(strings.Join(parts, "  ·  ")) + "[-]"
 	}
-	app.setFooter("[#6a6a6a]" + tview.Escape(strings.Join(parts, "  ·  ")) + "[-]")
+	// PostgreSQL may return the rows in another order for the next page.
+	if info := app.tableInfo; info != nil && !app.grid.stableOrder(*info) && (app.grid.offset > 0 || app.dataRowCount == dataPageSize) {
+		if text != "" {
+			text += "  "
+		}
+		text += "[#dcdcaa]No primary key: rows can repeat or be missing while paging[-]"
+	}
+	app.setFooter(text)
 }
 
 // ── Current column ───────────────────────────────────────────────────────────
@@ -348,6 +388,7 @@ func (app *App) resetGrid() {
 	app.grid = gridState{}
 	app.dataCol = 0
 	app.tableColumns = nil
+	app.tableInfo = nil
 }
 
 // gridIsTable reports whether the grid can be filtered and sorted, and says so
@@ -358,9 +399,10 @@ func (app *App) gridIsTable() bool {
 		return false
 	}
 	if len(app.tableColumns) == 0 {
-		_ = app.loadData()
+		app.setFooter("[#dcdcaa]The table is not loaded: press r to try again[-]")
+		return false
 	}
-	return len(app.tableColumns) > 0
+	return true
 }
 
 // changeGrid changes the filters or sort order and reloads the first page. If
@@ -370,13 +412,28 @@ func (app *App) changeGrid(change func(g *gridState)) {
 	before := app.grid
 	change(&app.grid)
 	app.grid.offset = 0
-	err := app.loadData()
-	if err != nil {
-		app.grid = before
-		_ = app.loadData()
-		app.footerError(err)
+	app.loadData(func(err error) {
+		if err != nil {
+			app.grid = before
+			return
+		}
+		app.selectCell(1, app.dataCol)
+	})
+}
+
+// movePage goes by rows forward or back.
+func (app *App) movePage(by int) {
+	if !app.dataIsTable {
+		app.setFooter("[#dcdcaa]SQL results have no pages: all rows are shown[-]")
+		return
 	}
-	app.selectCell(1, app.dataCol)
+	before := app.grid.offset
+	app.grid.offset = max(before+by, 0)
+	app.loadData(func(err error) {
+		if err != nil {
+			app.grid.offset = before
+		}
+	})
 }
 
 // sortByColumn cycles the sort order of the current column. With add, it keeps
@@ -395,15 +452,13 @@ func (app *App) sortByColumn(add bool) {
 
 func (app *App) dataFilterPrompt() {
 	app.showCmdBar("[::b]filter[::-]", "col=exact  col=%sub%  col>val  freetext…", func(key tcell.Key) {
+		filter := "" // Esc clears it
 		if key == tcell.KeyEnter {
-			app.grid.filter = app.cmdBar.GetText()
-			app.grid.offset = 0
-		} else {
-			app.grid.filter = ""
+			filter = app.cmdBar.GetText()
 		}
 		app.hideCmdBar()
-		_ = app.loadData()
 		app.tv.SetFocus(app.dataWidget)
+		app.changeGrid(func(g *gridState) { g.filter = filter })
 	})
 }
 

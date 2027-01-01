@@ -5,6 +5,7 @@ package db
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -357,29 +358,15 @@ func TestIntegration_SchemaDDLCols_NotNull(t *testing.T) {
 
 // ── TableInfo ─────────────────────────────────────────────────────────────────
 
-func TestIntegration_TableInfo_PrimaryKey(t *testing.T) {
-	_, pkCols, _ := integClient.TableInfo(integSchema, "orders")
-	if pkCols == "" {
-		t.Error("TableInfo(): pkCols is empty; expected 'id'")
+func TestIntegration_TableInfo(t *testing.T) {
+	info, err := integClient.TableInfo(integSchema, "orders")
+	// orders has orders_pkey and idx_orders_status.
+	if err != nil || !slices.Equal(info.PK, []string{"id"}) || info.Indexes < 2 || info.Kind != "r" {
+		t.Errorf("TableInfo() = %+v, %v", info, err)
 	}
-	if !strings.Contains(pkCols, "id") {
-		t.Errorf("TableInfo(): pkCols = %q, want it to contain 'id'", pkCols)
-	}
-}
-
-func TestIntegration_TableInfo_IndexCount(t *testing.T) {
-	_, _, idxCount := integClient.TableInfo(integSchema, "orders")
-	if idxCount < 2 {
-		// orders has orders_pkey + idx_orders_status
-		t.Errorf("TableInfo(): idxCount = %d, want >= 2", idxCount)
-	}
-}
-
-func TestIntegration_TableInfo_UnknownTable(t *testing.T) {
-	estRows, pkCols, idxCount := integClient.TableInfo(integSchema, "no_such_table")
-	if estRows != 0 || pkCols != "" || idxCount != 0 {
-		t.Errorf("TableInfo() for unknown table: got (%d, %q, %d), want (0, \"\", 0)",
-			estRows, pkCols, idxCount)
+	info, err = integClient.TableInfo(integSchema, "no_such_table")
+	if err != nil || info.EstRows != 0 || len(info.PK) != 0 || info.Indexes != 0 {
+		t.Errorf("TableInfo() for an unknown table = %+v, %v", info, err)
 	}
 }
 
@@ -409,7 +396,7 @@ func TestIntegration_Query_NullValues(t *testing.T) {
 		t.Fatal("expected at least one row")
 	}
 	for _, col := range result.Rows[0] {
-		if col != "NULL" {
+		if col != Null {
 			t.Errorf("expected NULL sentinel, got %q", col)
 		}
 	}
@@ -497,7 +484,8 @@ func TestIntegration_Query_ValueFormat(t *testing.T) {
 		"0.1::float8":                                  "0.1",
 		"true":                                         "true",
 		"1 > 2":                                        "false",
-		"NULL::numeric":                                "NULL",
+		"NULL::numeric":                                Null,
+		"'NULL'::text":                                 "NULL",
 		"''::text":                                     "",
 	} {
 		r, err := integClient.Query("SELECT " + expr)

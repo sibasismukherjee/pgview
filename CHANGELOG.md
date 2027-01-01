@@ -22,11 +22,51 @@ All notable changes to pgview are documented here. For a short summary of each r
 - `Ctrl+X` in the SQL editor no longer cuts the selected text
 - The hotkeys in the header of the data view and the SQL editor fit a window of 120 columns
 - The demo recording shows the current version, including the connection picker ([#46](https://github.com/sibasismukherjee/pgview/issues/46))
+- Queries run in the background. `Esc` or `Ctrl+C` cancels the running query on the server, and other keys do nothing until it has finished ([#64](https://github.com/sibasismukherjee/pgview/issues/64))
+- `Ctrl+C` asks before it quits when a transaction is open
+- After a write, pgview asks again before the commit when the real number of rows is above the limit ([#65](https://github.com/sibasismukherjee/pgview/issues/65))
+- `!=` in the `/` filter and the filter builder includes rows where the column is NULL. Arrays are compared without regard to case in the `/` filter ([#71](https://github.com/sibasismukherjee/pgview/issues/71))
+- A filter with an unknown column or an unclear operator gives a message ([#72](https://github.com/sibasismukherjee/pgview/issues/72))
+- pgview does not start with an invalid or unknown setting in `config.yml`, and names the line ([#77](https://github.com/sibasismukherjee/pgview/issues/77))
+- Tables are always sorted by their primary key last, so that no row repeats or goes missing between pages ([#52](https://github.com/sibasismukherjee/pgview/issues/52))
 - `make demo-gif` records the demo in a container, from one file per scene. It replaces `assets/demo.tape` and `assets/demo-seed.sh`
 
 ### Fixed
 
 - Closing the row viewer or the SQL editor keeps the table name, filter, and row count in the header and footer
+
+**Data safety**
+- The row estimate before a write never executes anything, also with several statements ([#49](https://github.com/sibasismukherjee/pgview/issues/49))
+- A transaction opened with `BEGIN` stays open in audit mode and when saving a row. The restore file only contains committed changes ([#50](https://github.com/sibasismukherjee/pgview/issues/50))
+- Exporting a SQL result writes the rows on the screen and does not run the statement again. Tables are exported in a read-only transaction ([#51](https://github.com/sibasismukherjee/pgview/issues/51))
+- The confirmation recognises writes after comments, in `WITH`, `MERGE`, `DO`, `CALL`, and `EXPLAIN ANALYZE`, and asks when it cannot tell the number of rows ([#55](https://github.com/sibasismukherjee/pgview/issues/55))
+- The restore file includes rows that change through foreign keys, and warns about triggers ([#54](https://github.com/sibasismukherjee/pgview/issues/54))
+- The text `NULL` is no longer treated as a missing value ([#57](https://github.com/sibasismukherjee/pgview/issues/57))
+- pgview asks before an export replaces a file ([#61](https://github.com/sibasismukherjee/pgview/issues/61))
+- The header shows an open or failed transaction, and quitting or switching connection asks first ([#62](https://github.com/sibasismukherjee/pgview/issues/62))
+- Closing the terminal or ending pgview with a signal finishes the audit files ([#78](https://github.com/sibasismukherjee/pgview/issues/78))
+
+**Connecting**
+- The `sslmode` and other parameters of a URL are used, unless a flag says otherwise ([#53](https://github.com/sibasismukherjee/pgview/issues/53))
+- pgview only asks for what neither the URL nor the flags contain ([#66](https://github.com/sibasismukherjee/pgview/issues/66))
+- Port 0 is refused when saving a connection ([#81](https://github.com/sibasismukherjee/pgview/issues/81))
+
+**Data view and row viewer**
+- `f` no longer opens an empty row ([#56](https://github.com/sibasismukherjee/pgview/issues/56))
+- Opening a table while its statistics load no longer fails ([#59](https://github.com/sibasismukherjee/pgview/issues/59))
+- `r` repeats a SQL query, asking first if it is a write. `n` and `p` leave a SQL result alone ([#63](https://github.com/sibasismukherjee/pgview/issues/63))
+- Names, values, and errors that contain square brackets are shown in full ([#68](https://github.com/sibasismukherjee/pgview/issues/68))
+- The `/` filter works for all `json` and `jsonb` values ([#69](https://github.com/sibasismukherjee/pgview/issues/69)), treats only `%` as a wildcard ([#70](https://github.com/sibasismukherjee/pgview/issues/70)), and accepts quoted column names ([#72](https://github.com/sibasismukherjee/pgview/issues/72))
+- A rejected filter keeps the previous rows and filter ([#73](https://github.com/sibasismukherjee/pgview/issues/73))
+- Copying an empty or missing value says so and leaves the clipboard alone ([#76](https://github.com/sibasismukherjee/pgview/issues/76))
+- The row viewer shows "SQL result" instead of the last table ([#80](https://github.com/sibasismukherjee/pgview/issues/80))
+- Swiping left and right on a touchpad works, through an update of `tcell` to 2.13.10 ([#79](https://github.com/sibasismukherjee/pgview/issues/79))
+
+**SQL editor, search, and schema browser**
+- The DDL tab shows SQL that can be run, including identity and generated columns, collations, partitions, and views ([#58](https://github.com/sibasismukherjee/pgview/issues/58))
+- Templates use the whole primary key and only leave out columns that the database fills in ([#60](https://github.com/sibasismukherjee/pgview/issues/60))
+- Completion suggests operators after a column name, quotes names, and works after `SELECT` ([#67](https://github.com/sibasismukherjee/pgview/issues/67))
+- Table search puts the closest name first ([#74](https://github.com/sibasismukherjee/pgview/issues/74)) and shows letters such as `ß` correctly ([#75](https://github.com/sibasismukherjee/pgview/issues/75))
 
 ### Removed
 

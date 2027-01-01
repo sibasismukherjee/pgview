@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,56 +25,76 @@ type Config struct {
 }
 
 // LoadConfig reads ~/.pgview/config.yml and returns the resolved Config.
-// Any key absent from the file retains its default value.
+// Any key absent from the file retains its default value. A line that cannot be
+// used is an error: ignoring it would silently run with another setting.
 //
 // Supported keys:
 //
 //	dml_confirm_threshold: <int>        (default 50)
 //	audit_dir: <path>                   (default ~/.pgview/sessions/)
 //	query_timeout: <duration>           (default 60s; 0 = no limit)
-func LoadConfig() Config {
+func LoadConfig() (Config, error) {
 	cfg := Config{DMLConfirmThreshold: defaultConfirmThreshold, QueryTimeout: config.DefaultQueryTimeout}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return cfg
+		return cfg, nil
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".pgview", "config.yml"))
+	path := filepath.Join(home, ".pgview", "config.yml")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, nil
+	}
 	if err != nil {
-		return cfg
+		return cfg, err
 	}
-
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-
-		if after, ok := strings.CutPrefix(line, "dml_confirm_threshold:"); ok {
-			val := stripComment(after)
-			if n, err := strconv.Atoi(val); err == nil {
-				cfg.DMLConfirmThreshold = n
-			}
-			continue
-		}
-
-		if after, ok := strings.CutPrefix(line, "query_timeout:"); ok {
-			if d, err := config.ParseQueryTimeout(stripComment(after)); err == nil {
-				cfg.QueryTimeout = d
-			}
-			continue
-		}
-
-		if after, ok := strings.CutPrefix(line, "audit_dir:"); ok {
-			val := stripComment(after)
-			if val != "" {
-				// Expand ~ at the start.
-				if strings.HasPrefix(val, "~/") {
-					val = filepath.Join(home, val[2:])
-				}
-				cfg.AuditDir = val
-			}
-			continue
+	for i, line := range strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n") {
+		if err := cfg.setLine(line, home); err != nil {
+			return cfg, fmt.Errorf("%s, line %d: %w", path, i+1, err)
 		}
 	}
-	return cfg
+	return cfg, nil
+}
+
+// setLine applies one line of the configuration file.
+func (cfg *Config) setLine(line, home string) error {
+	text := strings.TrimSpace(stripComment(line))
+	if text == "" || text == "---" || text == "..." {
+		return nil
+	}
+	key, val, ok := strings.Cut(text, ":")
+	if !ok || val != "" && val[0] != ' ' && val[0] != '\t' {
+		return fmt.Errorf("%q is not in the form key: value", text)
+	}
+	val = strings.TrimSpace(val)
+	if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
+		val = val[1 : len(val)-1]
+	}
+	switch key {
+	case "dml_confirm_threshold", "query_timeout", "audit_dir":
+	default:
+		return fmt.Errorf("unknown setting %q (known: dml_confirm_threshold, query_timeout, audit_dir)", key)
+	}
+	if val == "" {
+		return nil // keeps the default
+	}
+	var err error
+	switch key {
+	case "dml_confirm_threshold":
+		if cfg.DMLConfirmThreshold, err = strconv.Atoi(val); err != nil {
+			return fmt.Errorf("dml_confirm_threshold %q is not a whole number", val)
+		}
+	case "query_timeout":
+		if cfg.QueryTimeout, err = config.ParseQueryTimeout(val); err != nil {
+			return err
+		}
+	case "audit_dir":
+		if strings.HasPrefix(val, "~/") { // expand ~ at the start
+			val = filepath.Join(home, val[2:])
+		}
+		cfg.AuditDir = val
+	}
+	return nil
 }
 
 // queryTimeoutFor returns the limit for a saved connection.
@@ -84,10 +107,13 @@ func (cfg Config) queryTimeoutFor(c config.Connection) time.Duration {
 	return cfg.QueryTimeout
 }
 
+// stripComment removes a comment. As in YAML, # only starts one at the beginning
+// or after a space.
 func stripComment(s string) string {
-	s = strings.TrimSpace(s)
-	if idx := strings.IndexByte(s, '#'); idx >= 0 {
-		s = strings.TrimSpace(s[:idx])
+	for i := range len(s) {
+		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return s[:i]
+		}
 	}
 	return s
 }

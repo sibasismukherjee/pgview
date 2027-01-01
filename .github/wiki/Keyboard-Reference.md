@@ -89,7 +89,7 @@ Opened with `f` from the data view. Displays every column of the selected row in
 | `Ctrl+S` | Save — runs `UPDATE … SET … WHERE pk = …` and refreshes |
 | `Esc` | Close and return to data view |
 
-Modified fields are highlighted in teal with an `(edited)` marker. Type `NULL` (any case) to set a field to NULL. NULL values show as `∅`; empty strings show as `''`.
+Modified fields are highlighted in teal with an `(edited)` marker. Type `NULL` (any case) to set a field to NULL. NULL values show as `∅`; empty strings show as `''`. If the value already is the text `NULL`, it stays text until you change it.
 
 ---
 
@@ -113,7 +113,7 @@ Completion is clause-sensitive:
 
 | Context | Suggestions |
 |---------|-------------|
-| After a column name | Type-matched operator (`LIKE` for text, `>=` for timestamps, `IS TRUE` for booleans, `= ANY(` for arrays) |
+| After a column name | Type-matched operator (`LIKE` for text, `>=` for timestamps, `IS TRUE` for booleans, `@>` for arrays) |
 | After `FROM` / `JOIN` | Table names in all schemas |
 | In `SELECT` / `WHERE` | Column names for the current table |
 
@@ -204,7 +204,19 @@ Opened with `E` (Shift+E) from the data view.
 | 1 | `export format:` | Type `csv` or `json`, press `Enter` |
 | 2 | `export to:` | Pre-filled with `~/export_<table>_<timestamp>.<ext>`; edit then `Enter` |
 
-The export re-runs the current query **without** `LIMIT` or `OFFSET` — all rows are written, not just the current page.
+All rows of the table are written, not just the current page. For a SQL result, the rows on the screen are written and the statement does not run again. pgview asks before it replaces a file.
+
+---
+
+## While a query runs
+
+Queries run in the background, and the footer shows how long they take.
+
+| Key | Action |
+|-----|--------|
+| `Esc`, `Ctrl+C` | Cancel the query on the server |
+
+Other keys do nothing until the query has finished. When a transaction is open, quitting and switching connection ask first.
 
 ---
 

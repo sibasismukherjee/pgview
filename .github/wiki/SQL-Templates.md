@@ -45,6 +45,8 @@ The panel shows both templates (top ~⅔) and query history (bottom ~⅓) side b
 | `ANALYZE` | `ANALYZE schema.table` |
 | `TRUNCATE` | `TRUNCATE TABLE schema.table` |
 
+The templates use all columns of the primary key. `INSERT` leaves out columns that the database fills in itself (identity, generated, and serial columns), and uses `DEFAULT` for other columns with a default. Without a primary key, `UPDATE` and `DELETE` start with a comment, because the condition can match several rows, and `UPSERT` uses `ON CONFLICT DO NOTHING`.
+
 ---
 
 ## Placeholders
@@ -59,6 +61,8 @@ All identifiers are double-quoted (e.g. `"public"."orders"`) to handle reserved 
 
 The SQL editor also supports schema-aware `Tab` completion without opening the templates panel:
 
-- **After a column name** — suggests a type-appropriate operator (`LIKE`, `>=`, `IS TRUE`, `= ANY(`)
+- **After a column name** — suggests a type-appropriate operator (`LIKE`, `>=`, `IS TRUE`, `@>`)
 - **After `FROM` / `JOIN`** — suggests table names from all schemas
-- **In `SELECT` / `WHERE`** — suggests column names for the active table
+- **In `SELECT` / `WHERE`** — suggests column names of the tables in the query, or of the current table when there is no `FROM` yet
+
+Names that need double quotes, such as `"Full Name"`, are completed with them.

@@ -102,34 +102,25 @@ func TestWordAtCursor_MidWord(t *testing.T) {
 	}
 }
 
-// ── cursorByteOffset ──────────────────────────────────────────────────────────
-
-func TestCursorByteOffset_SingleLine(t *testing.T) {
-	got := cursorByteOffset("SELECT * FROM users", 0, 6)
-	if got != 6 {
-		t.Errorf("single line row=0 col=6: got %d, want 6", got)
+// A quoted name is one word, also before its closing quote is typed.
+func TestWordAtCursor_Quoted(t *testing.T) {
+	for text, want := range map[string]string{
+		`SELECT "Full N`:   `"Full N`,
+		`SELECT "Full N"`:  `"Full N"`,
+		`SELECT "Full N" `: "",
+		"SELECT naï":       "naï",
+	} {
+		if word, start := wordAtCursor(text, len(text)); word != want || text[start:] != want {
+			t.Errorf("wordAtCursor(%s) = %q, %d; want %q", text, word, start, want)
+		}
 	}
 }
 
-func TestCursorByteOffset_MultiLine(t *testing.T) {
-	// "SELECT *\n" = 9 bytes, col=4 → 9+4 = 13
-	got := cursorByteOffset("SELECT *\nFROM users\nWHERE id = 1", 1, 4)
-	if got != 13 {
-		t.Errorf("multi-line row=1 col=4: got %d, want 13", got)
-	}
-}
-
-func TestCursorByteOffset_EndOfText(t *testing.T) {
-	got := cursorByteOffset("SEL", 0, 3)
-	if got != 3 {
-		t.Errorf("end of text: got %d, want 3", got)
-	}
-}
-
-func TestCursorByteOffset_EmptyText(t *testing.T) {
-	got := cursorByteOffset("", 0, 0)
-	if got != 0 {
-		t.Errorf("empty text: got %d, want 0", got)
+func TestSQLName(t *testing.T) {
+	for name, want := range map[string]string{"id": "id", "a_1$": "a_1$", "Status": `"Status"`, "full name": `"full name"`, "order": `"order"`, "1a": `"1a"`, "naïve": `"naïve"`} {
+		if got := sqlName(name); got != want {
+			t.Errorf("sqlName(%s) = %s, want %s", name, got, want)
+		}
 	}
 }
 

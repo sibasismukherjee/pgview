@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -68,7 +67,7 @@ func (app *App) confirmYes(question string, answer func(yes bool)) {
 type bookmarkMatch struct {
 	config.Bookmark
 	score     int
-	positions []int // matched byte offsets in the lower-case name
+	positions []int // matched characters of the name, counted from 0
 }
 
 // searchBookmarks returns the bookmarks whose name matches query, best first.
@@ -76,16 +75,7 @@ type bookmarkMatch struct {
 func searchBookmarks(all []config.Bookmark, query string) []bookmarkMatch {
 	var found []bookmarkMatch
 	for _, b := range all {
-		q, name := strings.ToLower(query), strings.ToLower(b.Name)
-		score, positions := fuzzyScore(q, name)
-		if at := strings.Index(name, q); at >= 0 && q != "" {
-			// The whole text in one piece beats letters spread over the name.
-			score, positions = fuzzyScore(q, q)
-			score += 100
-			for i := range positions {
-				positions[i] += at
-			}
-		}
+		score, positions := fuzzyScore(query, b.Name)
 		if score >= 0 {
 			found = append(found, bookmarkMatch{b, score, positions})
 		}
@@ -195,16 +185,15 @@ func (app *App) showBookmarks(load func(sql string), closed func()) {
 	app.setFooter("")
 }
 
-// highlightMatch returns text as tview markup with the matched bytes in blue.
+// highlightMatch returns text as tview markup with the matched characters in
+// blue.
 func highlightMatch(text string, positions []int) string {
+	runes := []rune(text)
 	var b strings.Builder
 	rest := 0 // start of the text not written yet
-	for i, r := range text {
-		if slices.Contains(positions, i) {
-			end := i + utf8.RuneLen(r)
-			b.WriteString(tview.Escape(text[rest:i]) + "[#569cd6]" + text[i:end] + "[-]")
-			rest = end
-		}
+	for _, p := range positions {
+		b.WriteString(tview.Escape(string(runes[rest:p])) + "[#569cd6]" + string(runes[p]) + "[-]")
+		rest = p + 1
 	}
-	return b.String() + tview.Escape(text[rest:])
+	return b.String() + tview.Escape(string(runes[rest:]))
 }

@@ -51,9 +51,16 @@ You spot the bad rows. Press `f` to open the row viewer, inspect every field, an
 tac ~/.pgview/sessions/restore_mydb_20260331_091355_a1b2c3d4.sql | grep -v '^--' | psql
 ```
 
-Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. On macOS, use `tail -r` instead of `tac`. pgview warns in the footer when a change cannot be undone, such as `TRUNCATE`, DDL, or an update of more than 1,000 rows.
+Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. On macOS, use `tail -r` instead of `tac`.
 
-Audit mode also asks for confirmation before any DML that touches more than 50 rows. You won't accidentally UPDATE the whole table.
+The restore file covers `INSERT`, `UPDATE`, and `DELETE`, including the rows of other tables that change through foreign keys (`ON DELETE` and `ON UPDATE` with `CASCADE`, `SET NULL`, or `SET DEFAULT`). Changes inside a transaction that you opened are added when you commit. pgview warns in the footer, and notes in the file, what it cannot undo:
+
+- `TRUNCATE`, DDL, `MERGE`, `DO`, `CALL`, writes inside `WITH`, `ON CONFLICT DO UPDATE`, and several statements at once
+- `INSERT` and `UPDATE` in a table without a primary key, and changes of the primary key itself
+- Statements that change more than 1,000 rows, cascaded rows included
+- Whatever triggers change in other places
+
+pgview also asks for confirmation before any DML that touches more than 50 rows, with or without audit mode. It always asks for an `UPDATE` or `DELETE` without `WHERE`, and when it cannot tell how many rows change. The number is an estimate at first. If a write turns out to change more rows than the limit, pgview asks again before it commits, and `Esc` rolls it back. While that question is open, the changed rows stay locked for others. You won't accidentally UPDATE the whole table.
 
 ---
 
@@ -100,7 +107,7 @@ The on-call is over. Now you need to send the affected rows to the product team.
 
 Filter down to exactly the rows you care about — `status=failed created_at>2026-03-30` — then press `E`. pgview asks for format (`csv` or `json`) and a file path (pre-filled as `~/export_orders_<timestamp>.csv`). Hit Enter twice and the file is written.
 
-The export re-runs the query **without `LIMIT` or `OFFSET`**, so you always get every matching row, not just the current page. NULL values become empty string in CSV and `null` in JSON. Hand the file off, attach it to the incident ticket, feed it into a notebook — it's just a file.
+The export of a table queries again **without `LIMIT` or `OFFSET`**, in a read-only transaction, so you always get every matching row, not just the current page. The export of a SQL result writes the rows you see and never runs the statement again. pgview asks before it replaces an existing file. NULL values become empty string in CSV and `null` in JSON. Hand the file off, attach it to the incident ticket, feed it into a notebook — it's just a file.
 
 ---
 
@@ -135,7 +142,7 @@ pgview -url "postgres://alice:secret@localhost/orders"       # full DSN
 pgview -url localhost -sslmode disable -audit               # local dev + audit on
 ```
 
-If you give some connection flags but leave out others, pgview prompts for what is missing (password input is hidden).
+If you give some connection flags but leave out others, pgview prompts for what is missing in both the flags and the URL (password input is hidden). A flag wins over the same part of the URL. Without `-sslmode`, the `sslmode` of the URL applies, and other URL parameters are kept.
 
 ### Saved connections
 
@@ -180,7 +187,7 @@ Connections are stored in `~/.pgview/connections.json`:
 
 ### Query timeout
 
-Every query, read or write, is stopped after **60 seconds**, so an accidental full scan on a big table does not keep running. A stopped write is rolled back. An export that times out is retried once.
+Queries run in the background: `Esc` or `Ctrl+C` cancels the running one on the server. Every query, read or write, is stopped after **60 seconds**, so an accidental full scan on a big table does not keep running. A stopped write is rolled back. An export that times out is retried once.
 
 Change the limit in one of these places. The first one that is set wins:
 
@@ -189,6 +196,18 @@ Change the limit in one of these places. The first one that is set wins:
 3. `query_timeout: 30s` in `~/.pgview/config.yml`
 
 Use `0` for no limit. A plain number means seconds.
+
+### Configuration file
+
+`~/.pgview/config.yml` is optional and holds simple `key: value` lines:
+
+```yaml
+query_timeout: 30s          # default 60s
+dml_confirm_threshold: 100  # default 50; 0 never asks, -1 always asks
+audit_dir: ~/audit          # default ~/.pgview/sessions
+```
+
+pgview does not start with a setting that it does not know or cannot read, and names the line.
 
 This also works behind pgBouncer in transaction mode, where `SET statement_timeout` does not stick between statements: pgview asks the server to cancel the query instead of relying on session state. If the server does not respond to that within 5 seconds, pgview closes the connection. Reconnect with `Ctrl+N`, and check whether a write was applied.
 
@@ -208,11 +227,12 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 | **Bookmarks** | `Ctrl+S` saves the query under a name, `Ctrl+P` searches the saved queries. Stored in `~/.pgview/bookmarks.json` |
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |
 | **Row viewer & editor** | Open any row with `f`, edit any field, save with `Ctrl+S` — NULL and empty string are visually distinct |
-| **Audit logging** | `Ctrl+A` logs every statement to a file; a companion restore SQL file lets you undo changes |
-| **DML confirmation** | Configurable row threshold — pgview asks before any write that touches more than N rows |
-| **Schema browser** | `d` opens a 4-tab panel: Columns, Indexes, Constraints, and a reconstructed DDL view |
+| **Audit logging** | `Ctrl+A` logs every statement to a file; a companion restore SQL file lets you undo changes, including rows changed through foreign keys |
+| **DML confirmation** | Configurable row threshold — pgview asks before any write that touches more than N rows, and checks the real number before the commit |
+| **Transactions** | `BEGIN` in the SQL editor works as expected. The header shows an open or failed transaction, and pgview asks before you leave it |
+| **Schema browser** | `d` opens a 4-tab panel: Columns, Indexes, Constraints, and the DDL as SQL that you can run |
 | **Fuzzy table search** | `/` from the table list searches across all schemas instantly |
-| **Export** | `E` re-runs the current query without `LIMIT` and writes all rows to CSV or JSON |
+| **Export** | `E` writes all rows of the table or SQL result to CSV or JSON, without the page limit |
 | **Clipboard copy** | `y` copies the value in the current column; tmux paste buffer used automatically inside a tmux session |
 | **Mouse & touchpad** | Vertical scroll moves row selection; horizontal swipe pans wide result sets |
 

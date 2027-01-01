@@ -100,14 +100,17 @@ func TestRestoreLoggerStatements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRestoreLogger: %v", err)
 	}
-	rl.LogUpdate(`"public"."t"`, "UPDATE t\nSET note = 'x'", []string{"a", "b"}, []string{"note"}, []map[string]string{
-		{"a": "'1'", "b": "'2'", "note": "'it''s\nhere'"},
-		{"a": "'1'", "b": "'3'", "note": "NULL"},
-	})
-	rl.LogDelete(`"public"."t"`, "DELETE FROM t", []string{"a", "note"}, true, []map[string]string{{"a": "'1'", "note": "''"}})
-	rl.LogInsert(`"public"."t"`, "INSERT INTO t …", []string{"a"}, []map[string]string{{"a": "'7'"}, {"a": "'8'"}})
+	const fq = `"public"."t"`
+	rl.LogUndo("UPDATE t\nSET note = 'x'", "2 original row(s)", []string{
+		UpdateSQL(fq, []string{"a", "b"}, []string{"note"}, map[string]string{"a": "'1'", "b": "'2'", "note": "'it''s\nhere'"}),
+		UpdateSQL(fq, []string{"a", "b"}, []string{"note"}, map[string]string{"a": "'1'", "b": "'3'", "note": "NULL"}),
+	}, nil)
+	rl.LogUndo("DELETE FROM t", "", []string{
+		InsertSQL(fq, []string{"a", "note"}, true, map[string]string{"a": "'1'", "note": "''"}),
+	}, []string{"trigger x on\nt"})
+	rl.LogUndo("INSERT INTO t …", "", []string{DeleteSQL(fq, []string{"a"}, map[string]string{"a": "'7'"})}, nil)
 	rl.LogSkipped("TRUNCATE t", "TRUNCATE is\nnot supported")
-	rl.LogUpdate(`"public"."t"`, "UPDATE t without effect", []string{"a"}, []string{"note"}, nil)
+	rl.LogUndo("UPDATE t without effect", "", nil, nil)
 	rl.Close()
 
 	data, err := os.ReadFile(rl.Path())
@@ -122,17 +125,20 @@ func TestRestoreLoggerStatements(t *testing.T) {
 		}
 	}
 	want := []string{
-		`UPDATE "public"."t" SET "note" = E'it''s\nhere' WHERE "a" = '1' AND "b" = '2';`,
+		// The file is run in reverse, so the first statement comes last.
 		`UPDATE "public"."t" SET "note" = NULL WHERE "a" = '1' AND "b" = '3';`,
+		`UPDATE "public"."t" SET "note" = E'it''s\nhere' WHERE "a" = '1' AND "b" = '2';`,
 		`INSERT INTO "public"."t" ("a", "note") OVERRIDING SYSTEM VALUE VALUES ('1', '');`,
 		`DELETE FROM "public"."t" WHERE "a" = '7';`,
-		`DELETE FROM "public"."t" WHERE "a" = '8';`,
 	}
 	if !slices.Equal(stmts, want) {
 		t.Errorf("statements:\n%s\nwant:\n%s", strings.Join(stmts, "\n"), strings.Join(want, "\n"))
 	}
 	if !strings.Contains(content, "cannot be undone with this file: TRUNCATE is not supported") {
 		t.Error("the reason for a skipped change is missing")
+	}
+	if !strings.Contains(content, "may not undo everything: trigger x on t") {
+		t.Error("the gap of an entry is missing")
 	}
 	if strings.Contains(content, "without effect") {
 		t.Error("a statement without effect must not be recorded")

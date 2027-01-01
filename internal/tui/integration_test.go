@@ -186,8 +186,13 @@ func TestQueryTimeoutInApp(t *testing.T) {
 		"CREATE SCHEMA pgview_timeouttest",
 		"CREATE TABLE pgview_timeouttest.items (id int PRIMARY KEY, label text)",
 		"INSERT INTO pgview_timeouttest.items VALUES (1, 'before')",
-		"CREATE SEQUENCE pgview_timeouttest.attempts",
 	} {
+		if _, err := setup.Exec(sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec := func(sql string) {
+		t.Helper()
 		if _, err := setup.Exec(sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
 		}
@@ -222,43 +227,49 @@ func TestQueryTimeoutInApp(t *testing.T) {
 	ui.key(tcell.KeyEnter)
 	ui.waitFor("items")
 
-	// nextval is not rolled back, so only the first attempt is slow.
+	// A lock on the table makes the export wait.
 	out := filepath.Join(home, "out.csv")
-	export := func(sql string) {
+	export := func() {
 		app.tv.QueueUpdateDraw(func() {
-			app.exportSQL = sql
-			app.doExport("csv", out)
+			app.curTable, app.dataIsTable = "pgview_timeouttest.items", true
+			app.exportSQL = "SELECT * FROM pgview_timeouttest.items"
+			app.doExport("csv", out, false)
 		})
 	}
-	export("SELECT CASE WHEN nextval('pgview_timeouttest.attempts') = 1 THEN pg_sleep(30)::text ELSE 'second try' END AS v")
+	const lock = "LOCK TABLE pgview_timeouttest.items"
+	exec("BEGIN")
+	exec(lock)
+	export()
+	ui.waitFor("retrying once")
+	exec("ROLLBACK")
 	ui.waitFor("Exported 1 rows")
-	if data, err := os.ReadFile(out); err != nil || !strings.Contains(string(data), "second try") {
+	if data, err := os.ReadFile(out); err != nil || !strings.Contains(string(data), "before") {
 		t.Errorf("export = %q, %v", data, err)
 	}
 
 	// Gives up after the second attempt, without writing a file.
 	out = filepath.Join(home, "never.csv")
-	export("SELECT nextval('pgview_timeouttest.attempts'), pg_sleep(30)")
+	exec("BEGIN")
+	exec(lock)
+	export()
 	ui.waitFor("retrying once")
 	ui.waitFor("query timeout (1s)")
-	if got := scalar("SELECT last_value FROM pgview_timeouttest.attempts"); got != "4" {
-		t.Errorf("attempts = %s, want 4 (two per export)", got)
-	}
+	exec("ROLLBACK")
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Error("a failed export must not leave a file")
 	}
 
 	app.tv.QueueUpdateDraw(func() {
 		app.curTable = "pgview_timeouttest.items"
-		app.doRunSQL("UPDATE pgview_timeouttest.items SET label = 'after' WHERE pg_sleep(30) IS NOT NULL", "UPDATE")
+		app.doRunSQL("UPDATE pgview_timeouttest.items SET label = 'after' WHERE pg_sleep(30) IS NOT NULL")
 	})
 	ui.waitFor("UPDATE not run")
 	if got := scalar("SELECT label FROM pgview_timeouttest.items"); got != "before" {
 		t.Errorf("label = %q, the timed-out UPDATE was applied", got)
 	}
 	// The aborted transaction must be closed, and the next write must work.
-	app.tv.QueueUpdateDraw(func() {
-		app.doRunSQL("UPDATE pgview_timeouttest.items SET label = 'after' WHERE id = 1", "UPDATE")
+	ui.do(func() {
+		app.doRunSQL("UPDATE pgview_timeouttest.items SET label = 'after' WHERE id = 1")
 	})
 	if got := scalar("SELECT label FROM pgview_timeouttest.items"); got != "after" {
 		t.Errorf("label = %q, want after", got)

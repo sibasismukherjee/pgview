@@ -41,6 +41,9 @@ func ParseQueryTimeout(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// ErrPortZero reports an explicit port 0. In a profile, 0 stands for the default.
+var ErrPortZero = errors.New("port 0 is out of range (1-65535)")
+
 // SSLModes lists the accepted sslmode values, weakest first.
 var SSLModes = []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
 

@@ -15,11 +15,11 @@ func TestExplainSQL(t *testing.T) {
 		query         string
 		plan, analyze string // "" means refused
 	}{
-		{"SELECT ';' -- a; b", plan + "SELECT ';' -- a; b", analyze + "SELECT ';' -- a; b"},
+		{"SELECT ';' -- a; b\n, 2 -- c", plan + "SELECT ';' -- a; b\n, 2", analyze + "SELECT ';' -- a; b\n, 2"},
 		{"SELECT 1; -- done", plan + "SELECT 1", analyze + "SELECT 1"},
 		{"WITH x AS (SELECT 1) SELECT * FROM x", plan + "WITH x AS (SELECT 1) SELECT * FROM x", analyze + "WITH x AS (SELECT 1) SELECT * FROM x"},
 		{"DELETE FROM t", plan + "DELETE FROM t", ""},
-		{"/* x */ update t set a = 1", plan + "/* x */ update t set a = 1", ""},
+		{"/* x */ update t set a = 1", plan + "update t set a = 1", ""},
 		{"INSERT INTO t VALUES (1)", plan + "INSERT INTO t VALUES (1)", ""},
 		{"WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", plan + "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", ""},
 		{"CREATE TABLE u AS SELECT 1", plan + "CREATE TABLE u AS SELECT 1", ""},

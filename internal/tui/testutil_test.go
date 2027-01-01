@@ -42,6 +42,7 @@ func startUI(t *testing.T, app *App) *testUI {
 	t.Cleanup(func() {
 		app.tv.Stop()
 		ui.waitStopped()
+		app.shutdown()
 	})
 	ui.waitFor("view") // logo: first frame drawn
 	// Run re-initialises the screen to 80x25, so enlarge it afterwards.
@@ -105,5 +106,17 @@ func (ui *testUI) waitStopped() {
 	case <-ui.done:
 	case <-time.After(10 * time.Second):
 		ui.t.Error("application did not stop")
+	}
+}
+
+// Ctrl with a letter is not that letter, and Enter, Tab, and Backspace are none.
+func TestTyped(t *testing.T) {
+	for _, k := range []tcell.Key{tcell.KeyCtrlN, tcell.KeyCtrlE, tcell.KeyEnter, tcell.KeyTab, tcell.KeyBackspace, tcell.KeyDown} {
+		if r := typed(tcell.NewEventKey(k, 0, tcell.ModNone)); r != 0 {
+			t.Errorf("key %v typed %q", k, r)
+		}
+	}
+	if r := typed(tcell.NewEventKey(tcell.KeyRune, 'n', tcell.ModNone)); r != 'n' {
+		t.Errorf("typed %q, want n", r)
 	}
 }

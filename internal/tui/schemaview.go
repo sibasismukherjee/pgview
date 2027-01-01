@@ -92,7 +92,7 @@ func (app *App) loadSchema() {
 		schema, table = parts[0], parts[1]
 	}
 
-	app.setHeader("Schema", app.curTable)
+	app.setHeader("Schema", tview.Escape(app.curTable))
 
 	app.loadSchemaColsTab(schema, table)
 	app.loadSchemaIdxsTab(schema, table)
@@ -127,7 +127,7 @@ func (app *App) loadSchemaColsTab(schema, table string) {
 		Err:      err,
 	})
 	if err != nil {
-		t.SetCell(1, 0, errCell(fmt.Sprintf("error: %v", err)))
+		t.SetCell(1, 0, errCell("error: "+tview.Escape(err.Error())))
 		return
 	}
 	for row, r := range result.Rows {
@@ -141,10 +141,10 @@ func (app *App) loadSchemaColsTab(schema, table string) {
 		} else {
 			nullable = "[#6a6a6a]NULL[-]"
 		}
-		t.SetCell(row+1, 0, dataCell(" "+r[0]))
-		t.SetCell(row+1, 1, tview.NewTableCell(" "+r[1]).SetTextColor(colTitle).SetExpansion(1))
+		t.SetCell(row+1, 0, dataCell(" "+tview.Escape(r[0])))
+		t.SetCell(row+1, 1, tview.NewTableCell(" "+tview.Escape(r[1])).SetTextColor(colTitle).SetExpansion(1))
 		t.SetCell(row+1, 2, tview.NewTableCell(" "+nullable).SetExpansion(1))
-		t.SetCell(row+1, 3, tview.NewTableCell(" "+r[4]).SetTextColor(colMuted).SetExpansion(2))
+		t.SetCell(row+1, 3, tview.NewTableCell(" "+tview.Escape(r[4])).SetTextColor(colMuted).SetExpansion(2))
 	}
 	if len(result.Rows) == 0 {
 		t.SetCell(1, 0, errCell(" (no columns found)"))
@@ -179,7 +179,7 @@ func (app *App) loadSchemaIdxsTab(schema, table string) {
 		Err:      err,
 	})
 	if err != nil {
-		t.SetCell(1, 0, errCell(fmt.Sprintf("error: %v", err)))
+		t.SetCell(1, 0, errCell("error: "+tview.Escape(err.Error())))
 		return
 	}
 	for row, r := range result.Rows {
@@ -198,11 +198,11 @@ func (app *App) loadSchemaIdxsTab(schema, table string) {
 		} else {
 			isPrimary = "[#6a6a6a]NO[-]"
 		}
-		t.SetCell(row+1, 0, dataCell(" "+r[0]))
+		t.SetCell(row+1, 0, dataCell(" "+tview.Escape(r[0])))
 		t.SetCell(row+1, 1, tview.NewTableCell(" "+isUnique).SetExpansion(1))
 		t.SetCell(row+1, 2, tview.NewTableCell(" "+isPrimary).SetExpansion(1))
 		t.SetCell(row+1, 3, tview.NewTableCell(" "+r[3]).SetTextColor(colMuted).SetExpansion(1))
-		t.SetCell(row+1, 4, tview.NewTableCell(" "+r[4]).SetTextColor(colMuted).SetExpansion(3))
+		t.SetCell(row+1, 4, tview.NewTableCell(" "+tview.Escape(r[4])).SetTextColor(colMuted).SetExpansion(3))
 	}
 	if len(result.Rows) == 0 {
 		t.SetCell(1, 0, errCell(" (no indexes found)"))
@@ -237,7 +237,7 @@ func (app *App) loadSchemaConsTab(schema, table string) {
 		Err:      err,
 	})
 	if err != nil {
-		t.SetCell(1, 0, errCell(fmt.Sprintf("error: %v", err)))
+		t.SetCell(1, 0, errCell("error: "+tview.Escape(err.Error())))
 		return
 	}
 	for row, r := range result.Rows {
@@ -255,9 +255,9 @@ func (app *App) loadSchemaConsTab(schema, table string) {
 		case "CHECK":
 			typeColor = colJSON
 		}
-		t.SetCell(row+1, 0, dataCell(" "+r[0]))
+		t.SetCell(row+1, 0, dataCell(" "+tview.Escape(r[0])))
 		t.SetCell(row+1, 1, tview.NewTableCell(" "+r[1]).SetTextColor(typeColor).SetExpansion(1))
-		t.SetCell(row+1, 2, tview.NewTableCell(" "+r[2]).SetTextColor(colMuted).SetExpansion(3))
+		t.SetCell(row+1, 2, tview.NewTableCell(" "+tview.Escape(r[2])).SetTextColor(colMuted).SetExpansion(3))
 	}
 	if len(result.Rows) == 0 {
 		t.SetCell(1, 0, errCell(" (no constraints found)"))
@@ -275,6 +275,7 @@ func (app *App) loadSchemaDDLTab(schema, table string) {
 	cols, colsErr := app.client.SchemaDDLCols(schema, table)
 	cons, consErr := app.client.SchemaConstraints(schema, table)
 	idxs, idxsErr := app.client.SchemaIndexes(schema, table)
+	def, defErr := app.client.SchemaDDLTable(schema, table)
 	app.logAudit(audit.Record{
 		Type:     audit.StmtSchema,
 		Schema:   schema,
@@ -284,73 +285,147 @@ func (app *App) loadSchemaDDLTab(schema, table string) {
 		Rows:     -1,
 	})
 
-	v.SetText(buildDDL(schema, table, cols, colsErr, cons, consErr, idxs, idxsErr))
+	if defErr != nil {
+		v.SetText("[#f44747]-- table error: " + tview.Escape(defErr.Error()) + "[-]")
+		return
+	}
+	v.SetText(buildDDL(schema, table, newDDLTable(def), cols, colsErr, cons, consErr, idxs, idxsErr))
 	v.ScrollToBeginning()
 }
 
+// ddlTable is what the DDL of a table needs besides columns, constraints, and
+// indexes. See db.SchemaDDLTable.
+type ddlTable struct {
+	kind, view, partitionKey, partitionOf, bound, inherits, persistence, sequences, owners string
+}
+
+func newDDLTable(r *db.QueryResult) ddlTable {
+	if r == nil || len(r.Rows) == 0 {
+		return ddlTable{}
+	}
+	row := r.Rows[0]
+	return ddlTable{row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]}
+}
+
+// buildDDL returns the SQL that creates a table or view, as tview markup.
 func buildDDL(
-	schema, table string,
+	schema, table string, def ddlTable,
 	cols *db.QueryResult, colsErr error,
 	cons *db.QueryResult, consErr error,
 	idxs *db.QueryResult, idxsErr error,
 ) string {
-	var lines []string
-
-	if colsErr != nil {
-		lines = append(lines, fmt.Sprintf("[#f44747]-- columns error: %v[-]", colsErr))
-	} else if cols != nil {
-		for _, r := range cols.Rows {
-			for len(r) < 4 {
-				r = append(r, "")
-			}
-			name, typ, notNull, def := r[0], r[1], r[2], r[3]
-			line := fmt.Sprintf("[#9cdcfe]\"%s\"[-]  [#4ec9b0]%s[-]", name, typ)
-			if notNull == "true" {
-				line += "  [#f44747]NOT NULL[-]"
-			}
-			if def != "" {
-				line += fmt.Sprintf("  [#6a6a6a]DEFAULT %s[-]", def)
-			}
-			lines = append(lines, line)
-		}
-	}
-
-	if consErr != nil {
-		lines = append(lines, fmt.Sprintf("[#f44747]-- constraints error: %v[-]", consErr))
-	} else if cons != nil {
-		for _, r := range cons.Rows {
-			for len(r) < 3 {
-				r = append(r, "")
-			}
-			line := fmt.Sprintf("[#6a6a6a]CONSTRAINT[-] [#dcdcaa]\"%s\"[-]  [#569cd6]%s[-]  [#6a6a6a]%s[-]",
-				r[0], r[1], r[2])
-			lines = append(lines, line)
-		}
-	}
-
+	const keyword, name, typ, strong, muted = "#569cd6", "#9cdcfe", "#4ec9b0", "#f44747", "#6a6a6a"
+	paint := func(color, text string) string { return "[" + color + "]" + tview.Escape(text) + "[-]" }
+	fq := paint(typ, pgIdent(schema)+"."+pgIdent(table))
 	var b strings.Builder
-	fmt.Fprintf(&b, "[#569cd6]CREATE TABLE[-] [#4ec9b0]\"%s\".\"%s\"[-] (\n", schema, table)
-	for i, line := range lines {
-		b.WriteString("  " + line)
-		if i < len(lines)-1 {
-			b.WriteString(",")
-		}
-		b.WriteString("\n")
-	}
-	b.WriteString(");\n")
 
-	// Append non-primary-key indexes as standalone CREATE INDEX statements.
-	if idxsErr != nil {
-		fmt.Fprintf(&b, "\n[#f44747]-- indexes error: %v[-]\n", idxsErr)
-	} else if idxs != nil {
+	writeIndexes := func() {
+		if idxsErr != nil {
+			fmt.Fprintf(&b, "\n%s\n", paint(strong, "-- indexes error: "+idxsErr.Error()))
+			return
+		}
+		if idxs == nil {
+			return
+		}
+		// The index of a constraint comes with the constraint.
+		owned := map[string]bool{}
+		if cons != nil {
+			for _, r := range cons.Rows {
+				if r[1] == "PRIMARY KEY" || r[1] == "UNIQUE" || r[1] == "EXCLUDE" {
+					owned[r[0]] = true
+				}
+			}
+		}
 		for _, r := range idxs.Rows {
-			if len(r) < 5 || r[2] == "YES" { // skip primary key indexes
+			if len(r) < 5 || r[2] == "YES" || owned[r[0]] {
 				continue
 			}
-			b.WriteString("\n[#6a6a6a]" + r[4] + "[-];")
+			b.WriteString("\n" + paint(muted, r[4]) + ";")
 		}
 	}
 
+	if def.view != "" {
+		create := "CREATE VIEW"
+		if def.kind == "m" {
+			create = "CREATE MATERIALIZED VIEW"
+		}
+		fmt.Fprintf(&b, "%s %s AS\n%s\n", paint(keyword, create), fq, tview.Escape(def.view))
+		writeIndexes()
+		return b.String()
+	}
+
+	var lines, comments []string
+	if colsErr != nil {
+		comments = append(comments, "-- columns error: "+colsErr.Error())
+	} else if cols != nil && def.partitionOf == "" { // a partition takes the columns from its parent
+		for _, r := range cols.Rows {
+			for len(r) < 7 {
+				r = append(r, "")
+			}
+			line := paint(name, pgIdent(r[0])) + "  " + paint(typ, r[1])
+			if r[6] != "" {
+				line += "  " + paint(muted, "COLLATE "+r[6])
+			}
+			if r[2] == "true" {
+				line += "  " + paint(strong, "NOT NULL")
+			}
+			switch {
+			case r[4] != "":
+				line += "  " + paint(muted, "GENERATED "+r[4]+" AS IDENTITY")
+			case r[5] != "":
+				line += "  " + paint(muted, "GENERATED ALWAYS AS ("+r[3]+") "+r[5])
+			case r[3] != "":
+				line += "  " + paint(muted, "DEFAULT "+r[3])
+			}
+			lines = append(lines, line)
+		}
+	}
+	if consErr != nil {
+		comments = append(comments, "-- constraints error: "+consErr.Error())
+	} else if cons != nil && def.partitionOf == "" {
+		for _, r := range cons.Rows {
+			if r[1] == "NOT NULL" || r[1] == "t" { // part of the column, and a constraint trigger
+				continue
+			}
+			lines = append(lines, paint(muted, "CONSTRAINT")+" "+paint("#dcdcaa", pgIdent(r[0]))+"  "+paint(keyword, r[2]))
+		}
+	}
+
+	if def.sequences != "" {
+		b.WriteString(paint(muted, def.sequences) + "\n\n")
+	}
+	create := "CREATE TABLE"
+	if def.persistence == "u" {
+		create = "CREATE UNLOGGED TABLE"
+	}
+	for _, c := range comments {
+		b.WriteString(paint(strong, c) + "\n")
+	}
+	fmt.Fprintf(&b, "%s %s", paint(keyword, create), fq)
+	if def.partitionOf != "" {
+		fmt.Fprintf(&b, " %s %s\n  %s", paint(keyword, "PARTITION OF"), paint(typ, def.partitionOf), paint(keyword, def.bound))
+	} else {
+		b.WriteString(" (\n")
+		for i, line := range lines {
+			b.WriteString("  " + line)
+			if i < len(lines)-1 {
+				b.WriteString(",")
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString(")")
+		if def.inherits != "" {
+			fmt.Fprintf(&b, " %s (%s)", paint(keyword, "INHERITS"), paint(typ, def.inherits))
+		}
+	}
+	if def.partitionKey != "" {
+		b.WriteString(" " + paint(keyword, "PARTITION BY "+def.partitionKey))
+	}
+	b.WriteString(";\n")
+	if def.owners != "" {
+		b.WriteString(paint(muted, def.owners) + "\n")
+	}
+	writeIndexes()
 	return b.String()
 }
 
@@ -419,27 +494,27 @@ func (app *App) schemaKeys(event *tcell.EventKey) *tcell.EventKey {
 	case event.Key() == tcell.KeyBacktab:
 		app.schemaSwitch((app.schemaTabIdx + 3) % 4)
 		return nil
-	case event.Rune() == '1':
+	case typed(event) == '1':
 		app.schemaSwitch(schemaTabCols)
 		return nil
-	case event.Rune() == '2':
+	case typed(event) == '2':
 		app.schemaSwitch(schemaTabIdxs)
 		return nil
-	case event.Rune() == '3':
+	case typed(event) == '3':
 		app.schemaSwitch(schemaTabCons)
 		return nil
-	case event.Rune() == '4':
+	case typed(event) == '4':
 		app.schemaSwitch(schemaTabDDL)
 		return nil
 	case event.Key() == tcell.KeyEnter && app.schemaTabIdx != schemaTabDDL:
 		app.resetGrid()
 		app.showData()
 		return nil
-	case event.Rune() == 'e':
+	case typed(event) == 'e':
 		app.openSQL("")
 		return nil
-	case event.Rune() == 'q':
-		app.tv.Stop()
+	case typed(event) == 'q':
+		app.requestQuit()
 		return nil
 	}
 	return app.globalKeys(event)

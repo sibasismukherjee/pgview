@@ -36,11 +36,14 @@ type connectionPicker struct {
 // showConnections opens the picker: at startup when no connection was given on
 // the command line, and in a session with Ctrl+N or ":connect".
 func (app *App) showConnections() {
-	if app.exports > 0 {
-		app.setFooter("[#dcdcaa]Export in progress — switch connection when it has finished[-]")
-		return
-	}
+	app.leaveTransaction("switch connection", func(yes bool) {
+		if yes {
+			app.openPicker()
+		}
+	})
+}
 
+func (app *App) openPicker() {
 	p := &connectionPicker{app: app, leave: app.saveChrome()}
 
 	p.table = tview.NewTable().
@@ -167,21 +170,21 @@ func (p *connectionPicker) keys(event *tcell.EventKey) *tcell.EventKey {
 			p.askPassword(c)
 		}
 		return nil
-	case event.Rune() == 'a':
+	case typed(event) == 'a':
 		p.showForm("Add connection", config.Connection{
 			Port: config.DefaultPort, DBName: config.DefaultDBName, SSLMode: config.DefaultSSLMode,
 		}, func(edited config.Connection) error {
 			return config.AddConnection(p.path, edited)
 		})
 		return nil
-	case event.Rune() == 'e':
+	case typed(event) == 'e':
 		if ok {
 			p.showForm("Edit connection", c, func(edited config.Connection) error {
 				return config.UpdateConnection(p.path, c.Name, edited)
 			})
 		}
 		return nil
-	case event.Rune() == 'd':
+	case typed(event) == 'd':
 		if ok {
 			p.confirmDelete(c)
 		}
@@ -299,6 +302,8 @@ func (p *connectionPicker) showForm(title string, c config.Connection, save func
 		if text := strings.TrimSpace(port.GetText()); text != "" {
 			if edited.Port, err = strconv.Atoi(text); err != nil {
 				err = fmt.Errorf("port %q is not a number", text)
+			} else if edited.Port == 0 {
+				err = config.ErrPortZero
 			}
 		}
 		if err == nil {
