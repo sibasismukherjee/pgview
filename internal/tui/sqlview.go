@@ -456,9 +456,6 @@ func (app *App) openSQL(sql string) {
 	})
 }
 
-// doRunSQL runs a query without asking and shows the result.
-func (app *App) doRunSQL(query string) { app.runSQL(query, false, false) }
-
 // runSQL runs a query of the user in the background and shows the result. With
 // guard, writes are confirmed first, see executeWithGuards.
 func (app *App) runSQL(query string, guard, again bool) {

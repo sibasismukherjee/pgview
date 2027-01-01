@@ -100,23 +100,6 @@ func (ui *testUI) waitGone(unwanted string) {
 	ui.waitUntil("no "+unwanted, func(s string) bool { return !strings.Contains(s, unwanted) })
 }
 
-// idle waits until no operation runs in the background.
-func (ui *testUI) idle() {
-	ui.t.Helper()
-	ui.waitUntil("the operation", func(string) bool {
-		busy := false
-		ui.app.tv.QueueUpdate(func() { busy = ui.app.op != nil })
-		return !busy
-	})
-}
-
-// do runs f on the UI goroutine and waits for the operation that it starts.
-func (ui *testUI) do(f func()) {
-	ui.t.Helper()
-	ui.app.tv.QueueUpdateDraw(f)
-	ui.idle()
-}
-
 func (ui *testUI) waitStopped() {
 	ui.t.Helper()
 	select {
