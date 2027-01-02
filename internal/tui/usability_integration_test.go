@@ -319,9 +319,7 @@ func TestAuditMustStart(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	app := auditedApp(t)
-	app.finishAudit()
-	err := Run(app.client, "test", Config{AuditDir: filepath.Join(file, "sub")}, true)
+	err := Run(testClient(t), "test", Config{AuditDir: filepath.Join(file, "sub")}, true)
 	if err == nil || !strings.Contains(err.Error(), "audit mode could not start") {
 		t.Errorf("err = %v", err)
 	}

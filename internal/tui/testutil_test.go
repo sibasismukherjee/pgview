@@ -77,7 +77,8 @@ func (ui *testUI) text() string {
 
 func (ui *testUI) waitUntil(what string, ok func(screen string) bool) {
 	ui.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// Generous, because drawing is more than ten times slower with the race detector.
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		screen := ui.text()
 		if ok(screen) {
