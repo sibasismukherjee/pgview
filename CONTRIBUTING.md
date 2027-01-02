@@ -257,6 +257,8 @@ pgview/
 │       ├── completion.go    Tab-completion engine for the SQL editor
 │       ├── descview.go      Column describe page
 │       ├── sqlview.go       SQL editor with history panel
+│       ├── help.go          Help screen; add new keys here as well
+│       ├── rowview.go       Row viewer and editor
 │       ├── planview.go      Query plan view
 │       ├── bookmarks.go     Save and search bookmarks
 │       ├── restore.go       Audited writes and their restore SQL

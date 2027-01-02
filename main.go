@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/sibasismukherjee/pgview/internal/audit"
 	"github.com/sibasismukherjee/pgview/internal/config"
 	"github.com/sibasismukherjee/pgview/internal/db"
 	"github.com/sibasismukherjee/pgview/internal/tui"
@@ -27,10 +28,11 @@ func main() {
 	dbname := flag.String("dbname", "", "Database name (default postgres, or the one in the URL)")
 	sslmode := flag.String("sslmode", "", "SSL mode ("+strings.Join(config.SSLModes, "|")+"; default prefer, or the one in the URL)")
 	showVersion := flag.Bool("version", false, "Print version and exit")
-	dmlConfirm := flag.Int("dml-confirm", -999, "DML confirmation row threshold (0=disable, -1=always; overrides config.yml)")
+	dmlConfirm := flag.Int("dml-confirm", tui.DefaultConfig().DMLConfirmThreshold, "Ask before a write changes more than this number of rows (0=never, -1=always; overrides config.yml)")
 	auditFlag := flag.Bool("audit", false, "Start session with audit logging pre-enabled")
 	auditDir := flag.String("audit-dir", "", "Directory for audit and restore log files (overrides config.yml and PGVIEW_AUDIT_DIR)")
 	queryTimeout := flag.String("query-timeout", "", "Limit per query, e.g. 30s or 5m (0=no limit; default 60s; overrides config.yml and saved connections)")
+	flag.Usage = func() { usage(flag.CommandLine) }
 	flag.Parse()
 
 	// Resolve config: config.yml < PGVIEW_AUDIT_DIR env < -audit-dir flag.
@@ -45,7 +47,7 @@ func main() {
 	if *auditDir != "" {
 		cfg.AuditDir = *auditDir
 	}
-	if *dmlConfirm != -999 {
+	if flagSet(flag.CommandLine, "dml-confirm") {
 		cfg.DMLConfirmThreshold = *dmlConfirm
 	}
 
@@ -66,10 +68,18 @@ func main() {
 		os.Exit(0)
 	}
 
+	if auditEnabled {
+		// Without a log, the user would believe that changes can be undone.
+		if err := audit.CheckDir(cfg.AuditDir); err != nil {
+			fmt.Fprintf(os.Stderr, "error: audit mode is on, but its files cannot be created: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
 	// Without connection details, pick a saved connection. The prompts below
 	// remain for partial flags and for input piped from a script.
 	if !flagSet(flag.CommandLine, "url", "username", "password", "dbname", "sslmode") && term.IsTerminal(int(os.Stdin.Fd())) {
-		tui.Run(nil, version, cfg, auditEnabled)
+		run(nil, cfg, auditEnabled)
 		return
 	}
 
@@ -110,5 +120,24 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: connection failed: %v\n", err)
 		os.Exit(1)
 	}
-	tui.Run(client, version, cfg, auditEnabled)
+	run(client, cfg, auditEnabled)
+}
+
+// run starts the UI and ends the program with an error if it cannot go on.
+func run(client *db.Client, cfg tui.Config, auditEnabled bool) {
+	if err := tui.Run(client, version, cfg, auditEnabled); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// usage prints the help text of the command line.
+func usage(flags *flag.FlagSet) {
+	_, _ = fmt.Fprint(flags.Output(), `Usage:
+  pgview [flags]                  open a database, or pick a saved connection
+  pgview add-connection [flags]   save a connection (see pgview add-connection -help)
+
+Flags:
+`)
+	flags.PrintDefaults()
 }

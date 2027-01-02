@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -28,6 +30,7 @@ type Client struct {
 
 	timeout     time.Duration // limit per statement; 0 = none
 	cancelGrace time.Duration // see defaultCancelGrace
+	drainTime   time.Duration // see defaultDrainTime
 }
 
 // Null stands for a missing value (SQL NULL) in query results. PostgreSQL never
@@ -40,6 +43,7 @@ type QueryResult struct {
 	ColumnOIDs []uint32 // PostgreSQL data type OID for each column
 	Rows       [][]string
 	Tag        string // e.g. "INSERT 0 1", "UPDATE 3"
+	Truncated  bool   // there are more rows, see Session.QueryAll
 }
 
 // Connect builds a DSN from the provided components and opens a connection.
@@ -64,12 +68,65 @@ func ConnectContext(ctx context.Context, proxyURL, username, password, dbname, s
 	config.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return nil, err
+		return nil, tidyConnectError(err)
 	}
-	c := &Client{conn: conn, DSN: dsn, cancelGrace: defaultCancelGrace, turn: make(chan struct{}, 1)}
+	c := &Client{conn: conn, DSN: dsn, cancelGrace: defaultCancelGrace, drainTime: defaultDrainTime, turn: make(chan struct{}, 1)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.noteStatus()
 	return c, nil
+}
+
+// connectError is a connection error that only tells what helps the user.
+type connectError struct {
+	text string
+	err  error
+}
+
+func (e *connectError) Error() string { return e.text }
+func (e *connectError) Unwrap() error { return e.err }
+
+// tidyConnectError leaves out the attempt with TLS on a server without it, when
+// another attempt shows the real reason. pgx lists every attempt.
+func tidyConnectError(err error) error {
+	var failed *pgconn.ConnectError
+	if !errors.As(err, &failed) {
+		return err
+	}
+	attempts, ok := failed.Unwrap().(interface{ Unwrap() []error })
+	if !ok {
+		return err
+	}
+	var reasons []string
+	for _, attempt := range attempts.Unwrap() {
+		text := attempt.Error()
+		if !strings.Contains(text, "server refused TLS connection") && !slices.Contains(reasons, text) {
+			reasons = append(reasons, text)
+		}
+	}
+	if len(reasons) == 0 {
+		return err
+	}
+	return &connectError{text: strings.Join(reasons, "\n"), err: err}
+}
+
+// Server says how another program connects to the same database. It has no
+// password.
+type Server struct {
+	Host    string
+	Port    uint16
+	User    string
+	DBName  string
+	SSLMode string // empty if it was not given
+}
+
+// Server returns the address and login of the connection.
+func (c *Client) Server() Server {
+	config := c.conn.Config()
+	s := Server{Host: config.Host, Port: config.Port, User: config.User, DBName: config.Database}
+	if u, err := url.Parse(c.DSN); err == nil {
+		s.SSLMode = u.Query().Get("sslmode")
+	}
+	return s
 }
 
 func isURL(s string) bool {
@@ -190,21 +247,37 @@ func (c *Client) CurrentUser() string {
 	return r.Rows[0][0]
 }
 
-// ListTables returns all user-visible tables and views.
+// ListTables returns all tables and views that the user can use. It follows
+// information_schema.tables, which lacks materialized views.
 func (c *Client) ListTables() (*QueryResult, error) {
 	return c.Query(`
-		SELECT table_schema, table_name, table_type
-		FROM information_schema.tables
-		WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
-		ORDER BY table_schema, table_name
+		SELECT n.nspname AS table_schema, c.relname AS table_name,
+			CASE
+				WHEN n.oid = pg_my_temp_schema() THEN 'LOCAL TEMPORARY'
+				WHEN c.relkind = 'v' THEN 'VIEW'
+				WHEN c.relkind = 'm' THEN 'MATERIALIZED VIEW'
+				WHEN c.relkind = 'f' THEN 'FOREIGN'
+				ELSE 'BASE TABLE'
+			END AS table_type
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+		  AND NOT pg_is_other_temp_schema(n.oid)
+		  AND (pg_has_role(c.relowner, 'USAGE')
+			OR has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+			OR has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+		ORDER BY n.nspname, c.relname
 	`)
 }
 
 // literal quotes s as a SQL string.
 func literal(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-// DescribeTable returns column info for a given table. filled_in is YES for
-// columns that the database always fills in itself: identity and generated
+// DescribeTable returns column info for a table, view, or materialized view.
+// data_type and udt_name are as in information_schema.columns; full_type
+// includes the element type, name, or length, such as "text[]". filled_in is YES
+// for columns that the database always fills in itself: identity and generated
 // columns, and those with a sequence as default.
 func (c *Client) DescribeTable(schema, table string) (*QueryResult, error) {
 	if schema == "" {
@@ -212,19 +285,36 @@ func (c *Client) DescribeTable(schema, table string) (*QueryResult, error) {
 	}
 	return c.Query(fmt.Sprintf(`
 		SELECT
-			column_name,
-			data_type,
-			COALESCE(character_maximum_length::text, numeric_precision::text, '') AS length,
-			is_nullable,
-			COALESCE(column_default, '') AS column_default,
-			udt_name,
-			CASE WHEN is_identity = 'YES' OR is_generated = 'ALWAYS' OR column_default LIKE 'nextval(%%'
+			column_name, data_type, full_type, is_nullable, column_default, udt_name,
+			CASE WHEN identity <> '' OR generated <> '' OR column_default LIKE 'nextval(%%'
 				THEN 'YES' ELSE 'NO' END AS filled_in,
-			CASE WHEN is_generated = 'ALWAYS' THEN 'GENERATED'
-				WHEN identity_generation = 'ALWAYS' THEN 'IDENTITY' ELSE '' END AS always
-		FROM information_schema.columns
-		WHERE table_schema = %s AND table_name = %s
-		ORDER BY ordinal_position
+			CASE WHEN generated <> '' THEN 'GENERATED'
+				WHEN identity = 'a' THEN 'IDENTITY' ELSE '' END AS always
+		FROM (
+			SELECT
+				a.attnum,
+				a.attname AS column_name,
+				CASE WHEN base.typelem <> 0 AND base.typlen = -1 THEN 'ARRAY'
+					WHEN bn.nspname = 'pg_catalog' THEN format_type(base.oid, NULL)
+					ELSE 'USER-DEFINED' END AS data_type,
+				format_type(a.atttypid, a.atttypmod) AS full_type,
+				CASE WHEN a.attnotnull OR (t.typtype = 'd' AND t.typnotnull) THEN 'NO' ELSE 'YES' END AS is_nullable,
+				CASE WHEN COALESCE(to_jsonb(a)->>'attgenerated', '') <> '' THEN ''
+					ELSE COALESCE(pg_get_expr(d.adbin, d.adrelid), '') END AS column_default,
+				base.typname AS udt_name,
+				COALESCE(to_jsonb(a)->>'attidentity', '') AS identity,
+				COALESCE(to_jsonb(a)->>'attgenerated', '') AS generated
+			FROM pg_attribute a
+			JOIN pg_class c ON c.oid = a.attrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			JOIN pg_type t ON t.oid = a.atttypid
+			JOIN pg_type base ON base.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END
+			JOIN pg_namespace bn ON bn.oid = base.typnamespace
+			LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+			WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 AND NOT a.attisdropped
+				AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+		) cols
+		ORDER BY attnum
 	`, literal(schema), literal(table)))
 }
 
@@ -326,45 +416,102 @@ func (s *Session) InTransaction() bool { return s.c.InTransaction() }
 // Closed reports whether the connection is gone.
 func (s *Session) Closed() bool { return s.c.conn.IsClosed() }
 
+// QueryAll is Query for several statements. It returns the result of each one,
+// with at most maxRows rows; 0 means all.
+//
+// Further rows are read and dropped, so that the statement completes. With
+// mayStop, it is cancelled instead when that takes too long. That undoes what it
+// has done, so it is only for a single statement that reads. In a transaction
+// the statement is never cancelled: that would end the transaction.
+func (s *Session) QueryAll(sql string, maxRows int, mayStop bool) ([]*QueryResult, error) {
+	stop, cancel := context.WithCancel(s.stop)
+	defer cancel()
+	mayStop = mayStop && !s.InTransaction()
+	var partial *QueryResult
+	results, err := s.runAll(stop, sql, maxRows, func(result *QueryResult) {
+		if mayStop && partial == nil {
+			partial = result
+			time.AfterFunc(s.c.drainTime, cancel)
+		}
+	})
+	var timeout *TimeoutError
+	stopped := errors.Is(err, ErrCancelled) && s.stop.Err() == nil || errors.As(err, &timeout) && !timeout.ConnClosed
+	if partial != nil && stopped {
+		return []*QueryResult{partial}, nil
+	}
+	return results, err
+}
+
+// defaultDrainTime is how long QueryAll reads on for rows that it drops.
+const defaultDrainTime = time.Second
+
 func (s *Session) run(stop context.Context, sql string) (*QueryResult, error) {
-	var result *QueryResult
+	results, err := s.runAll(stop, sql, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	return results[0], nil
+}
+
+func (s *Session) runAll(stop context.Context, sql string, maxRows int, full func(*QueryResult)) ([]*QueryResult, error) {
+	var results []*QueryResult
 	err := s.c.runStatement(stop, func(ctx context.Context) (err error) {
-		result, err = s.c.query(ctx, sql)
+		results, err = s.c.query(ctx, sql, maxRows, full)
 		return err
 	})
 	s.c.noteStatus()
 	if err != nil {
 		return nil, formatPgError(err)
 	}
-	return result, nil
+	return results, nil
 }
 
-func (c *Client) query(ctx context.Context, sql string) (*QueryResult, error) {
-	rows, err := c.conn.Query(ctx, sql)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	result := &QueryResult{}
-	for _, fd := range rows.FieldDescriptions() {
-		result.Columns = append(result.Columns, fd.Name)
-		result.ColumnOIDs = append(result.ColumnOIDs, fd.DataTypeOID)
-	}
-
-	for rows.Next() {
-		raw := rows.RawValues()
-		row := make([]string, len(raw))
-		for i, v := range raw {
-			row[i] = displayValue(v, result.ColumnOIDs[i])
+// query returns one result per statement, and at least one. full is called with
+// a result that has maxRows rows when there is another one.
+func (c *Client) query(ctx context.Context, sql string, maxRows int, full func(*QueryResult)) ([]*QueryResult, error) {
+	pg := c.conn.PgConn()
+	// The quoting of values in the SQL that pgview writes depends on these.
+	for name, want := range map[string]string{"standard_conforming_strings": "on", "client_encoding": "UTF8"} {
+		if got := pg.ParameterStatus(name); got != want && !pg.IsClosed() {
+			return nil, fmt.Errorf("pgview needs the setting %s = %s, but it is %q", name, want, got)
 		}
-		result.Rows = append(result.Rows, row)
 	}
-	if err := rows.Err(); err != nil {
+
+	var results []*QueryResult
+	all := pg.Exec(ctx, sql)
+	for all.NextResult() {
+		rows := all.ResultReader()
+		result := &QueryResult{}
+		for _, fd := range rows.FieldDescriptions() {
+			result.Columns = append(result.Columns, fd.Name)
+			result.ColumnOIDs = append(result.ColumnOIDs, fd.DataTypeOID)
+		}
+		for rows.NextRow() {
+			if maxRows > 0 && len(result.Rows) == maxRows {
+				if !result.Truncated && full != nil {
+					full(result)
+				}
+				result.Truncated = true
+				continue
+			}
+			raw := rows.Values()
+			row := make([]string, len(raw))
+			for i, v := range raw {
+				row[i] = displayValue(v, result.ColumnOIDs[i])
+			}
+			result.Rows = append(result.Rows, row)
+		}
+		tag, _ := rows.Close() // all.Close returns the error
+		result.Tag = tag.String()
+		results = append(results, result)
+	}
+	if err := all.Close(); err != nil {
 		return nil, err
 	}
-	result.Tag = rows.CommandTag().String()
-	return result, nil
+	if len(results) == 0 {
+		results = []*QueryResult{{}} // only comments
+	}
+	return results, nil
 }
 
 // Exec executes a statement and returns its command tag.

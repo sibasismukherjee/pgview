@@ -18,11 +18,20 @@ type Config struct {
 	DMLConfirmThreshold int    // 0=disable, -1=always confirm, >0=row threshold
 	AuditDir            string // directory for audit and restore logs; "" = default
 
+	RowLimit     int           // rows that the SQL editor loads per result; 0 = all
 	QueryTimeout time.Duration // limit per statement; 0 = none
 	// QueryTimeoutFixed makes QueryTimeout win over the setting of a saved
 	// connection (-query-timeout flag).
 	QueryTimeoutFixed bool
 }
+
+// DefaultConfig returns the settings without a configuration file.
+func DefaultConfig() Config {
+	return Config{DMLConfirmThreshold: defaultConfirmThreshold, RowLimit: defaultRowLimit, QueryTimeout: config.DefaultQueryTimeout}
+}
+
+// defaultRowLimit keeps a SELECT of a large table from filling the memory.
+const defaultRowLimit = 10_000
 
 // LoadConfig reads ~/.pgview/config.yml and returns the resolved Config.
 // Any key absent from the file retains its default value. A line that cannot be
@@ -33,8 +42,9 @@ type Config struct {
 //	dml_confirm_threshold: <int>        (default 50)
 //	audit_dir: <path>                   (default ~/.pgview/sessions/)
 //	query_timeout: <duration>           (default 60s; 0 = no limit)
+//	sql_row_limit: <int>                (default 10000; 0 = no limit)
 func LoadConfig() (Config, error) {
-	cfg := Config{DMLConfirmThreshold: defaultConfirmThreshold, QueryTimeout: config.DefaultQueryTimeout}
+	cfg := DefaultConfig()
 
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -71,9 +81,9 @@ func (cfg *Config) setLine(line, home string) error {
 		val = val[1 : len(val)-1]
 	}
 	switch key {
-	case "dml_confirm_threshold", "query_timeout", "audit_dir":
+	case "dml_confirm_threshold", "query_timeout", "audit_dir", "sql_row_limit":
 	default:
-		return fmt.Errorf("unknown setting %q (known: dml_confirm_threshold, query_timeout, audit_dir)", key)
+		return fmt.Errorf("unknown setting %q (known: dml_confirm_threshold, query_timeout, audit_dir, sql_row_limit)", key)
 	}
 	if val == "" {
 		return nil // keeps the default
@@ -87,6 +97,10 @@ func (cfg *Config) setLine(line, home string) error {
 	case "query_timeout":
 		if cfg.QueryTimeout, err = config.ParseQueryTimeout(val); err != nil {
 			return err
+		}
+	case "sql_row_limit":
+		if cfg.RowLimit, err = strconv.Atoi(val); err != nil || cfg.RowLimit < 0 {
+			return fmt.Errorf("sql_row_limit %q is not a whole number of 0 or more", val)
 		}
 	case "audit_dir":
 		if strings.HasPrefix(val, "~/") { // expand ~ at the start

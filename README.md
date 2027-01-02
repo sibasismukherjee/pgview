@@ -48,10 +48,11 @@ An order pipeline is failing. You ssh into the prod box, launch pgview, and star
 You spot the bad rows. Press `f` to open the row viewer, inspect every field, and confirm the issue. Switch to the SQL editor (`e`), turn on audit mode (`Ctrl+A`), and run the fix. Every statement — SELECT, UPDATE — is written to a log file with a **companion restore SQL file**. If anything goes wrong, run the restore file in reverse to undo the session. pgview prints the command with the right file name when you quit:
 
 ```bash
-tac ~/.pgview/sessions/restore_mydb_20260331_091355_a1b2c3d4.sql | grep -v '^--' | psql
+tac ~/.pgview/sessions/restore_mydb_20260331_091355_a1b2c3d4.sql | grep -v '^--' |
+  psql -X -h db.example.com -p 5432 -U alice -d mydb -v ON_ERROR_STOP=1 --single-transaction -f -
 ```
 
-Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. On macOS, use `tail -r` instead of `tac`.
+pgview prints this command for every audit session when you quit. It undoes all changes or, after an error, none. Review the file first, and name one file: `restore_*.sql` would undo every session in the directory. On macOS, use `tail -r` instead of `tac`.
 
 The restore file covers `INSERT`, `UPDATE`, and `DELETE`, including the rows of other tables that change through foreign keys (`ON DELETE` and `ON UPDATE` with `CASCADE`, `SET NULL`, or `SET DEFAULT`). Changes inside a transaction that you opened are added when you commit. pgview warns in the footer, and notes in the file, what it cannot undo:
 
@@ -68,7 +69,7 @@ pgview also asks for confirmation before any DML that touches more than 50 rows,
 
 New team, unfamiliar database. Press `/` to fuzzy-search across all schemas, find the table you care about, and press `d` to open the schema browser.
 
-Four tabs — **Columns, Indexes, Constraints, DDL** — give you everything without writing a query. The DDL tab reconstructs the full `CREATE TABLE` with inline constraints and indexes.
+Four tabs — **Columns, Indexes, Constraints, DDL** — give you everything without writing a query. The DDL tab reconstructs the full `CREATE TABLE` with inline constraints and indexes. Views and materialized views work the same way.
 
 ---
 
@@ -78,7 +79,7 @@ A backfill ran with the wrong `WHERE` clause. You need to:
 
 1. Find the affected rows — filter DSL: `col=bad_value`
 2. Open the row viewer (`f`) and edit the field in-place
-3. Save with `Ctrl+S` — pgview builds `UPDATE … WHERE pk = …` using the whole original PK, and saves only if exactly one row changes. The table needs a primary key
+3. Save with `Ctrl+S` — pgview builds `UPDATE … WHERE pk = …` using the whole original PK, and saves only if exactly one row changes. If someone else has changed the same field in the meantime, pgview shows their value instead of overwriting it. The table needs a primary key
 4. Copy a cell value to clipboard (`y`) to paste into your incident ticket
 
 With audit mode on, the full before/after is logged. With DML confirmation enabled, large updates require explicit approval.
@@ -89,7 +90,7 @@ With audit mode on, the full before/after is logged. With DML confirmation enabl
 
 Type `amount>100` in the filter bar. pgview translates it to a proper WHERE clause, shows the result count, and keeps the clause visible in the footer. Array columns match element-wise; JSONB columns support `@>` queries.
 
-Or build the filter step by step: move to a column with `←` / `→`, press `F`, pick an operator, and type a value. Press `s` to sort by the column and `S` to add more sort levels. `c` clears all filters and the sort order.
+Or build the filter step by step: move to a column with `←` / `→`, press `F`, pick an operator, and type a value. Press `s` to sort by the column and `S` to add more sort levels. `x` removes the filter that you added last, and `c` clears all filters and the sort order.
 
 ---
 
@@ -97,7 +98,9 @@ Or build the filter step by step: move to a column with `←` / `→`, press `F`
 
 Press `Ctrl+X` in the SQL editor to see the query plan without running the query. Sequential scans, index scans, and other steps have their own colours. Press `a` to run the query with `EXPLAIN (ANALYZE, BUFFERS)`: steps that take a large share of the time are marked. `ANALYZE` is refused for statements that change data, and it runs in a read-only transaction.
 
-Save queries that you need again with `Ctrl+S`, and find them by name with `Ctrl+P`.
+Save queries that you need again with `Ctrl+S`, and find them by name with `Ctrl+P`. Text that you have not run is still there when you open the editor again.
+
+When you run several statements at once, `[` and `]` switch between their results. The editor loads at most 10,000 rows per result (`sql_row_limit` in `config.yml`) and says when there are more.
 
 ---
 
@@ -107,7 +110,7 @@ The on-call is over. Now you need to send the affected rows to the product team.
 
 Filter down to exactly the rows you care about — `status=failed created_at>2026-03-30` — then press `E`. pgview asks for format (`csv` or `json`) and a file path (pre-filled as `~/export_orders_<timestamp>.csv`). Hit Enter twice and the file is written.
 
-The export of a table queries again **without `LIMIT` or `OFFSET`**, in a read-only transaction, so you always get every matching row, not just the current page. The export of a SQL result writes the rows you see and never runs the statement again. pgview asks before it replaces an existing file. NULL values become empty string in CSV and `null` in JSON. Hand the file off, attach it to the incident ticket, feed it into a notebook — it's just a file.
+The export of a table queries again **without `LIMIT` or `OFFSET`**, in a read-only transaction, so you always get every matching row, not just the current page. The export of a SQL result writes the rows that are loaded and never runs the statement again; pgview says so when the result has more rows. pgview asks before it replaces an existing file. NULL values become empty string in CSV and `null` in JSON. Hand the file off, attach it to the incident ticket, feed it into a notebook — it's just a file.
 
 ---
 
@@ -153,7 +156,7 @@ Running `pgview` with no connection flags opens the connection picker. Press `a`
 | `↑` / `↓` | Move selection |
 | `Enter` | Connect (asks for the password) |
 | `a` / `e` / `d` | Add / edit / delete a connection |
-| `Esc` | Quit at startup; go back during a session. Cancels a connection attempt in progress |
+| `Esc` | Quit at startup; go back during a session. Cancels a connection attempt in progress. At startup, the first `Esc` after an error only clears the message |
 
 To switch database without restarting, press `Ctrl+N` or type `:connect` in the table list, data view, or schema browser. The current connection stays open until the new one succeeds. If audit logging is on, each connection gets its own audit log and restore file.
 
@@ -205,6 +208,7 @@ Use `0` for no limit. A plain number means seconds.
 query_timeout: 30s          # default 60s
 dml_confirm_threshold: 100  # default 50; 0 never asks, -1 always asks
 audit_dir: ~/audit          # default ~/.pgview/sessions
+sql_row_limit: 50000        # default 10000 rows per result in the SQL editor; 0 loads all
 ```
 
 pgview does not start with a setting that it does not know or cannot read, and names the line.
@@ -219,6 +223,7 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 |---|---|
 | **Connection manager** | Save named connections, pick one at startup, and switch with `Ctrl+N` or `:connect` — passwords are never stored |
 | **Query timeout** | Stops any query after 60 seconds by default, also behind pgBouncer in transaction mode — configurable per connection |
+| **Help** | `?` lists the keys of the current view |
 | **Filter DSL** | `col=val`, `col=%sub%`, `col>val`, free text — array and JSONB columns match element-wise |
 | **Filter builder** | `F` builds a filter for the current column: pick an operator, type a value. Active filters are listed above the rows |
 | **Sorting** | `s` sorts by the current column, `S` adds up to three sort levels. Exports keep the order |
@@ -228,11 +233,11 @@ This also works behind pgBouncer in transaction mode, where `SET statement_timeo
 | **SQL result bar** | The query that produced the current result is always visible above the data grid |
 | **Row viewer & editor** | Open any row with `f`, edit any field, save with `Ctrl+S` — NULL and empty string are visually distinct |
 | **Audit logging** | `Ctrl+A` logs every statement to a file; a companion restore SQL file lets you undo changes, including rows changed through foreign keys |
-| **DML confirmation** | Configurable row threshold — pgview asks before any write that touches more than N rows, and checks the real number before the commit |
+| **DML confirmation** | Configurable row threshold — pgview asks before any write that touches more than N rows, and checks the real number before the commit. `-1` asks before every write, also in the row viewer |
 | **Transactions** | `BEGIN` in the SQL editor works as expected. The header shows an open or failed transaction, and pgview asks before you leave it |
 | **Schema browser** | `d` opens a 4-tab panel: Columns, Indexes, Constraints, and the DDL as SQL that you can run |
 | **Fuzzy table search** | `/` from the table list searches across all schemas instantly |
-| **Export** | `E` writes all rows of the table or SQL result to CSV or JSON, without the page limit |
+| **Export** | `E` writes all rows of the table or SQL result to CSV or JSON, without the page limit. JSON keeps numbers, booleans, nested JSON, and the column order |
 | **Clipboard copy** | `y` copies the value in the current column; tmux paste buffer used automatically inside a tmux session |
 | **Mouse & touchpad** | Vertical scroll moves row selection; horizontal swipe pans wide result sets |
 

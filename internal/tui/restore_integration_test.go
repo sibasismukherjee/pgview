@@ -69,7 +69,10 @@ func auditedApp(t *testing.T) *App {
 // audited runs SQL as the editor does, without a confirmation.
 func (app *App) audited(sql string) (result *db.QueryResult, warning string, err error) {
 	err = app.client.Exclusive(context.Background(), func(s *db.Session) (err error) {
-		result, warning, err = app.execAudited(s, sql, nil)
+		var results []*db.QueryResult
+		if results, warning, err = app.execAudited(s, sql, nil); err == nil {
+			result = results[0]
+		}
 		return err
 	})
 	return result, warning, err

@@ -2,10 +2,12 @@ package audit
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,10 +25,18 @@ type RestoreLogger struct {
 	seq       int
 }
 
+// Target says where the undo command connects to. It has no password: psql asks
+// for it.
+type Target struct {
+	Host, User, DBName string
+	Port               uint16
+	SSLMode            string // empty for the default of psql
+}
+
 // NewRestoreLogger creates the restore SQL file paired with an audit session.
 // sessionID must be the same value returned by the companion Logger.SessionID().
 // dir is the directory to write into; if empty, ~/.pgview/sessions/ is used.
-func NewRestoreLogger(dbName, user, host, sessionID, dir string) (*RestoreLogger, error) {
+func NewRestoreLogger(target Target, sessionID, dir string) (*RestoreLogger, error) {
 	var err error
 	if dir == "" {
 		dir, err = sessionsDir()
@@ -37,7 +47,7 @@ func NewRestoreLogger(dbName, user, host, sessionID, dir string) (*RestoreLogger
 		return nil, err
 	}
 	now := time.Now().UTC()
-	name := fmt.Sprintf("restore_%s_%s_%s.sql", sanitize(dbName), now.Format("20060102_150405"), sessionID)
+	name := fmt.Sprintf("restore_%s_%s_%s.sql", sanitize(target.DBName), now.Format("20060102_150405"), sessionID)
 	path := filepath.Join(dir, name)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
@@ -45,7 +55,7 @@ func NewRestoreLogger(dbName, user, host, sessionID, dir string) (*RestoreLogger
 		return nil, err
 	}
 
-	undo := undoCommand(runtime.GOOS, path, dbName)
+	undo := undoCommand(runtime.GOOS, path, target)
 	_, _ = fmt.Fprintf(f,
 		"-- pgview restore log\n"+
 			"-- Session  : %s\n"+
@@ -57,7 +67,7 @@ func NewRestoreLogger(dbName, user, host, sessionID, dir string) (*RestoreLogger
 			"--   %s\n"+
 			"-- Or open this file in the pgview SQL editor and run from bottom to top.\n"+
 			"--\n",
-		sessionID, dbName, host, user, now.Format("2006-01-02 15:04:05"), undo,
+		sessionID, target.DBName, net.JoinHostPort(target.Host, strconv.Itoa(int(target.Port))), target.User, now.Format("2006-01-02 15:04:05"), undo,
 	)
 	_ = f.Sync()
 	return &RestoreLogger{f: f, sessionID: sessionID, path: path, undo: undo}, nil
@@ -166,13 +176,19 @@ func oneLineLiteral(lit string) string {
 	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(lit)
 }
 
-// undoCommand reverses the lines of the restore file at path into psql.
-func undoCommand(goos, path, dbName string) string {
+// undoCommand reverses the lines of the restore file at path into psql. Either
+// all statements take effect or none.
+func undoCommand(goos, path string, target Target) string {
 	reverse := "tac"
 	if goos == "darwin" {
 		reverse = "tail -r" // macOS has no tac
 	}
-	return fmt.Sprintf("%s %s | grep -v '^--' | psql -d %s", reverse, shellQuote(path), shellQuote(dbName))
+	env := ""
+	if target.SSLMode != "" {
+		env = "PGSSLMODE=" + shellQuote(target.SSLMode) + " "
+	}
+	return fmt.Sprintf("%s %s | grep -v '^--' | %spsql -X -h %s -p %d -U %s -d %s -v ON_ERROR_STOP=1 --single-transaction -f -",
+		reverse, shellQuote(path), env, shellQuote(target.Host), target.Port, shellQuote(target.User), shellQuote(target.DBName))
 }
 
 func shellQuote(s string) string {

@@ -93,24 +93,6 @@ func TestErrCell_Text(t *testing.T) {
 	}
 }
 
-// ── currentContentPage ────────────────────────────────────────────────────────
-
-func TestCurrentContentPage_NoCurTable(t *testing.T) {
-	app := &App{}
-	got := app.currentContentPage()
-	if got != pageTableList {
-		t.Errorf("no curTable: currentContentPage() = %q, want %q", got, pageTableList)
-	}
-}
-
-func TestCurrentContentPage_WithCurTable(t *testing.T) {
-	app := &App{curTable: "public.orders"}
-	got := app.currentContentPage()
-	if got != pageData {
-		t.Errorf("with curTable: currentContentPage() = %q, want %q", got, pageData)
-	}
-}
-
 // ── page name constants ───────────────────────────────────────────────────────
 
 func TestPageNameConstants_Distinct(t *testing.T) {

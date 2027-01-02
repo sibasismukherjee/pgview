@@ -169,11 +169,13 @@ func sqlPreview(sql string, maxLen int) string {
 	return s
 }
 
-// openSQL shows a full-screen SQL editor pre-filled with sql.
+// openSQL shows a full-screen SQL editor pre-filled with sql, or with the text
+// that was left there before without running it.
 // Ctrl+E runs the query; Ctrl+X explains it; Ctrl+S and Ctrl+P save and open
-// bookmarks; Ctrl+R toggles the history panel; Esc cancels; Tab accepts the inline completion hint.
+// bookmarks; Ctrl+R toggles the history panel; Esc closes; Tab accepts the inline completion hint.
 func (app *App) openSQL(sql string) {
 	from, _ := app.pages.GetFrontPage()
+	focus := app.tv.GetFocus()
 	restoreChrome := app.saveChrome()
 	editor := tview.NewTextArea().
 		SetText(sql, false).
@@ -232,7 +234,7 @@ func (app *App) openSQL(sql string) {
 
 	frame := tview.NewFrame(splitFlex).
 		SetBorders(1, 1, 1, 1, 1, 1).
-		AddText("[::b]SQL Editor[::-]  [grey]Ctrl+E[::-] run  [grey]Ctrl+R[::-] history  [grey]Esc[::-] cancel", true, tview.AlignLeft, colPageTitle)
+		AddText("[::b]SQL Editor[::-]  [grey]Ctrl+E[::-] run  [grey]Ctrl+R[::-] history  [grey]Esc[::-] close", true, tview.AlignLeft, colPageTitle)
 	frame.SetBackgroundColor(tcell.ColorDefault)
 	frame.SetBorderColor(colBorder)
 
@@ -343,6 +345,12 @@ func (app *App) openSQL(sql string) {
 		}
 	}
 
+	// setText replaces the text in a way that Ctrl+Z can undo.
+	setText := func(text string) {
+		editor.Replace(0, len(editor.GetText()), text)
+		updateHint()
+	}
+
 	// A change is reported before the cursor has moved, so wait for that.
 	editor.SetMovedFunc(updateHint)
 
@@ -353,8 +361,7 @@ func (app *App) openSQL(sql string) {
 			row, _ := templatesTable.GetSelection()
 			idx := row - 1 // row 0 is the title header
 			if idx >= 0 && idx < len(tplItems) && !tplItems[idx].isHeader && tplItems[idx].sql != "" {
-				editor.SetText(tplItems[idx].sql, true)
-				updateHint()
+				setText(tplItems[idx].sql)
 			}
 			app.tv.SetFocus(editor)
 			app.setTooltip(hotkeysSQL)
@@ -374,8 +381,7 @@ func (app *App) openSQL(sql string) {
 			row, _ := historyTable.GetSelection()
 			idx := row - 1 // row 0 is the header
 			if idx >= 0 && idx < len(app.sqlHistory) {
-				editor.SetText(app.sqlHistory[idx], true)
-				updateHint()
+				setText(app.sqlHistory[idx])
 			}
 			app.tv.SetFocus(editor)
 			app.setTooltip(hotkeysSQL)
@@ -393,30 +399,35 @@ func (app *App) openSQL(sql string) {
 	app.setHeader("SQL", "")
 	app.setTooltip(hotkeysSQL)
 	app.setFooter("")
+	if app.sqlDraft != "" {
+		setText(app.sqlDraft)
+		app.setFooter("[#dcdcaa]This is your text from before, which has not run yet. Ctrl+L clears it[-]")
+	}
+
+	// leave closes the editor and keeps the text, unless nobody has changed it.
+	leave := func() {
+		app.sqlDraft = ""
+		if text := editor.GetText(); text != sql && strings.TrimSpace(text) != "" {
+			app.sqlDraft = text
+		}
+		app.pages.RemovePage(pageSQLEditor)
+		app.switchPage(from)
+		app.tv.SetFocus(focus)
+		restoreChrome()
+	}
 
 	editor.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		switch {
 		case event.Key() == tcell.KeyCtrlE:
 			query := strings.TrimSpace(editor.GetText())
 			if query == "" {
-				app.pages.RemovePage(pageSQLEditor)
-				app.switchPage(app.currentContentPage())
+				leave()
 				return nil
 			}
 			app.executeWithGuards(query, false)
 			return nil
 		case event.Key() == tcell.KeyEscape:
-			app.pages.RemovePage(pageSQLEditor)
-			dest := app.currentContentPage()
-			app.switchPage(dest)
-			switch dest {
-			case from:
-				restoreChrome()
-			case pageTableList:
-				app.setTooltip(hotkeysTableList)
-			default:
-				app.setTooltip(hotkeysData)
-			}
+			leave()
 			return nil
 		case event.Key() == tcell.KeyCtrlR:
 			if len(app.sqlHistory) > 0 {
@@ -436,12 +447,11 @@ func (app *App) openSQL(sql string) {
 			return nil
 		case event.Key() == tcell.KeyCtrlP:
 			app.showBookmarks(func(sql string) {
-				editor.SetText(sql, true)
-				updateHint()
+				setText(sql)
 			}, func() { app.tv.SetFocus(editor) })
 			return nil
 		case event.Key() == tcell.KeyCtrlL:
-			editor.SetText("", false)
+			setText("")
 			app.setFooter("")
 			return nil
 		case event.Key() == tcell.KeyTab:
@@ -470,7 +480,7 @@ func (app *App) runSQL(query string, guard, again bool) {
 	stmts := splitSQL(query)
 	kind := writeKind(stmts)
 
-	var result *db.QueryResult
+	var results []*db.QueryResult
 	var warning string
 	var err error
 	asked := false // the user said no before anything ran
@@ -486,7 +496,7 @@ func (app *App) runSQL(query string, guard, again bool) {
 				}
 			}
 			var err error
-			result, warning, err = app.execAudited(s, query, check)
+			results, warning, err = app.execAudited(s, query, check)
 			return err
 		})
 	}, func() {
@@ -503,14 +513,14 @@ func (app *App) runSQL(query string, guard, again bool) {
 			return
 		}
 		app.pages.RemovePage(pageSQLEditor)
-		app.lastSQL = query
-		app.showSQLResult(result, err)
+		app.lastSQL, app.sqlDraft = query, ""
+		app.showSQLResults(results, err)
 
 		// Persist DML summary in the lastDMLBar for all views.
 		if kind != "" && kind != kindDDL {
 			tag := ""
-			if result != nil {
-				tag = result.Tag
+			if err == nil {
+				tag = resultOf(results, kind).Tag
 			}
 			app.setLastDML(kind, query, tag, err)
 		}
@@ -565,14 +575,11 @@ func sqlBarHeight(sql string) int {
 	return h
 }
 
-// showSQLResult renders query output in the data widget.
-func (app *App) showSQLResult(result *db.QueryResult, err error) {
+// showSQLResults shows the last result that has rows, or the error.
+func (app *App) showSQLResults(results []*db.QueryResult, err error) {
 	app.ensureDataPage()
 	app.dataIsTable = false
-	app.sqlResult = result // what an export writes
-
-	t := app.dataWidget
-	t.Clear()
+	app.sqlResults, app.sqlResult = results, nil // what an export writes
 
 	// Show the SQL that produced this result in the bar above the table.
 	app.sqlBarView.SetText(sqlBarText(app.lastSQL))
@@ -580,6 +587,8 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 	app.dataPageFlex.ResizeItem(app.chipsView, 0, 0)
 
 	if err != nil {
+		t := app.dataWidget
+		t.Clear()
 		t.SetCell(0, 0, errCell("error: "+tview.Escape(err.Error())))
 		app.setHeader("SQL Result", "[#f44747]error[-]")
 		app.switchPage(pageData)
@@ -588,7 +597,23 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 		return
 	}
 
+	shown := len(results) - 1
+	for i, r := range results {
+		if len(r.Rows) > 0 {
+			shown = i
+		}
+	}
+	app.switchPage(pageData)
+	app.setTooltip(hotkeysData)
+	app.showResult(shown)
+}
+
+// showResult shows one of the results in app.sqlResults.
+func (app *App) showResult(i int) {
+	result := app.sqlResults[i]
+	app.sqlResult = result
 	app.fillGrid(result)
+	t := app.dataWidget
 	if len(result.Rows) == 0 {
 		tag := result.Tag
 		if tag == "" {
@@ -597,19 +622,31 @@ func (app *App) showSQLResult(result *db.QueryResult, err error) {
 		t.SetCell(1, 0, tview.NewTableCell(" "+tview.Escape(tag)).SetTextColor(colOK).SetSelectable(false))
 	}
 
-	app.setHeader("SQL Result", "")
-	app.setInfoStats(fmt.Sprintf("[#c8daf0]%d rows[-]", len(result.Rows)))
-	app.switchPage(pageData)
-	app.setTooltip(hotkeysData)
-	app.setFooter("")
+	subtitle, footer := "", ""
+	if n := len(app.sqlResults); n > 1 {
+		subtitle = fmt.Sprintf("result %d of %d", i+1, n)
+		footer = fmt.Sprintf("[#6a6a6a]%d statements ran. Press %s or %s for the other results[-]", n, tview.Escape("["), "]")
+	}
+	stats := fmt.Sprintf("[#c8daf0]%d rows[-]", len(result.Rows))
+	if result.Truncated {
+		stats = fmt.Sprintf("[#dcdcaa]first %d rows, there are more[-]", len(result.Rows))
+		footer = fmt.Sprintf("[#dcdcaa]Only the first %d rows are loaded: add a LIMIT, or change sql_row_limit in config.yml[-]", len(result.Rows))
+	}
+	app.setHeader("SQL Result", subtitle)
+	app.setInfoStats(stats)
+	app.setFooter(footer)
 	t.ScrollToBeginning()
 	app.selectCell(1, 0)
 }
 
-// currentContentPage returns the best page to return to after the SQL editor closes.
-func (app *App) currentContentPage() string {
-	if app.curTable != "" {
-		return pageData
+// switchResult shows the next or previous result when several statements ran.
+func (app *App) switchResult(by int) {
+	if app.dataIsTable || app.sqlResult == nil || len(app.sqlResults) < 2 {
+		app.setFooter("[#dcdcaa]There is only one result[-]")
+		return
 	}
-	return pageTableList
+	i := slices.Index(app.sqlResults, app.sqlResult) + by
+	if i >= 0 && i < len(app.sqlResults) {
+		app.showResult(i)
+	}
 }

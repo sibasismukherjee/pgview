@@ -39,6 +39,7 @@ func TestLoadConfigErrors(t *testing.T) {
 		"query_timeout: soon\n":               "line 1: ",
 		"\ndml_confirm_threshold: 1O\n":       `line 2: dml_confirm_threshold "1O" is not a whole number`,
 		"dml_confirm_treshold: 5\n":           `unknown setting "dml_confirm_treshold"`,
+		"sql_row_limit: -1\n":                 `sql_row_limit "-1" is not`,
 		"some_other_key: 99\n":                "unknown setting",
 		"dml_confirm_threshold 5\n":           "not in the form key: value",
 		"dml_confirm_threshold:5\n":           "not in the form key: value",
@@ -52,8 +53,8 @@ func TestLoadConfigErrors(t *testing.T) {
 }
 
 func TestLoadConfigValues(t *testing.T) {
-	writeConfigFile(t, "\ufeff---\n# comment\r\ndml_confirm_threshold: '-1' # always\r\nquery_timeout:\naudit_dir: \"/logs/a#b\"\n")
-	if cfg := mustLoadConfig(t); cfg.DMLConfirmThreshold != -1 || cfg.QueryTimeout != time.Minute || cfg.AuditDir != "/logs/a#b" {
+	writeConfigFile(t, "\ufeff---\n# comment\r\ndml_confirm_threshold: '-1' # always\r\nquery_timeout:\naudit_dir: \"/logs/a#b\"\nsql_row_limit: 0\n")
+	if cfg := mustLoadConfig(t); cfg.DMLConfirmThreshold != -1 || cfg.QueryTimeout != time.Minute || cfg.AuditDir != "/logs/a#b" || cfg.RowLimit != 0 {
 		t.Errorf("config = %+v", cfg)
 	}
 }

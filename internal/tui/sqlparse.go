@@ -2,6 +2,7 @@ package tui
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -354,6 +355,11 @@ func splitSQL(sql string) []sqlStatement {
 		first = i + 1
 	}
 	return stmts
+}
+
+// reads reports whether the statement is a plain query.
+func (st sqlStatement) reads() bool {
+	return st.kind == "" && len(st.toks) > 0 && slices.ContainsFunc([]string{"SELECT", "WITH", "TABLE", "VALUES"}, st.toks[0].is)
 }
 
 // writeKind returns the kind of the first statement that changes the database,

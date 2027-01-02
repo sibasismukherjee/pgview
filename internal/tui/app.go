@@ -34,6 +34,8 @@ type App struct {
 	connPanel  *tview.TextView // left column — connection info
 	hintBar    *tview.TextView // middle column — hotkeys for current view
 	infoBar    *tview.TextView // right column — page title + table stats
+	headerBar  *tview.Flex     // the three columns above
+	width      int             // of the window, see fitHeader
 	lastDMLBar *tview.TextView // persistent last-DML summary strip
 	footer     *tview.TextView // bottom strip — transient messages only
 	cmdBar     *tview.InputField
@@ -67,14 +69,17 @@ type App struct {
 	schemaDDLV   *tview.TextView
 	schemaTabIdx int
 
-	sqlHistory   []string        // most-recent-first; capped at 50
-	tableColumns []columnInfo    // columns of curTable, populated on first load
-	dataIsTable  bool            // the data view shows curTable, not a SQL result
-	tableInfo    *db.Table       // summary of curTable, loaded with its first page
-	exportSQL    string          // query of curTable without LIMIT and OFFSET
-	sqlResult    *db.QueryResult // result in the data view if it is not a table
+	sqlHistory   []string          // most-recent-first; capped at 50
+	tableColumns []columnInfo      // columns of curTable, populated on first load
+	dataIsTable  bool              // the data view shows curTable, not a SQL result
+	tableInfo    *db.Table         // summary of curTable, loaded with its first page
+	exportSQL    string            // query of curTable without LIMIT and OFFSET
+	sqlResult    *db.QueryResult   // result in the data view if it is not a table
+	sqlResults   []*db.QueryResult // results of all statements; sqlResult is one of them
+	sqlDraft     string            // text of the SQL editor that has not run
 
-	dataRowCount int // number of rows on the current page
+	dataRowCount int  // number of rows on the current page
+	dataHasNext  bool // there is another page
 
 	op          *operation   // running database work, or nil
 	statsWanted atomic.Int64 // changes when the statistics in the background are outdated
@@ -93,6 +98,7 @@ type App struct {
 	cfg            Config
 	auditOnConnect bool           // start auditing with the first connection (-audit)
 	auditSummaries []auditSummary // finished audit sessions, printed on exit
+	fatal          error          // why pgview cannot go on
 	// Entries for the restore file that wait for the commit of a transaction that
 	// the user has opened. Only used while the connection is held, see db.Session.
 	pending []pendingUndo
@@ -109,13 +115,16 @@ type auditSummary struct {
 // the active connection. A nil client opens the connection picker first.
 // cfg supplies the DML confirmation threshold and audit log directory from
 // config/flags/env. auditEnabled pre-enables audit mode as if the user pressed
-// Ctrl+A at startup (equivalent to -audit flag or PGVIEW_AUDIT=1 env var).
-func Run(client *db.Client, version string, cfg Config, auditEnabled bool) {
+// Ctrl+A at startup (equivalent to -audit flag or PGVIEW_AUDIT=1 env var). The
+// error says that auditing was asked for but could not start.
+func Run(client *db.Client, version string, cfg Config, auditEnabled bool) error {
 	app := newApp(client, version, cfg, auditEnabled)
 	ignoreSignals := app.stopOnSignals()
 	defer ignoreSignals()
-	if err := app.tv.Run(); err != nil {
-		fmt.Printf("TUI error: %v\n", err)
+	if app.fatal == nil {
+		if err := app.tv.Run(); err != nil {
+			fmt.Printf("TUI error: %v\n", err)
+		}
 	}
 	app.shutdown()
 	if app.client != nil {
@@ -124,6 +133,7 @@ func Run(client *db.Client, version string, cfg Config, auditEnabled bool) {
 	for _, s := range app.auditSummaries {
 		printAuditSummary(s)
 	}
+	return app.fatal
 }
 
 // newApp builds the UI and opens its first page, ready for app.tv.Run.
@@ -157,7 +167,8 @@ func newApp(client *db.Client, version string, cfg Config, auditEnabled bool) *A
 // active audit session is finished and a new one started, so that a restore
 // file never mixes statements from two databases.
 func (app *App) useClient(client *db.Client, dbName, dbUser string) {
-	audited := app.auditMode || app.auditOnConnect
+	required := app.auditOnConnect
+	audited := app.auditMode || required
 	app.auditOnConnect = false
 	app.finishAudit()
 
@@ -175,7 +186,7 @@ func (app *App) useClient(client *db.Client, dbName, dbUser string) {
 	app.curTable = ""
 	app.lastSQL = ""
 	app.exportSQL = ""
-	app.sqlResult = nil
+	app.sqlResult, app.sqlResults = nil, nil
 	app.dataIsTable = false
 	app.pending = nil
 	app.resetGrid()
@@ -185,7 +196,11 @@ func (app *App) useClient(client *db.Client, dbName, dbUser string) {
 	app.setConnPanel()
 	app.showTableList()
 	if audited {
-		app.startAudit() // last, so that its footer message stays visible
+		err := app.startAudit() // last, so that its footer message stays visible
+		if err != nil && required {
+			app.fatal = fmt.Errorf("audit mode could not start: %w", err)
+			app.tv.Stop()
+		}
 	}
 }
 
@@ -292,8 +307,7 @@ func (app *App) buildLayout() {
 	app.connPanel = tview.NewTextView().
 		SetDynamicColors(true).
 		SetTextAlign(tview.AlignLeft).
-		SetWordWrap(true).
-		SetWrap(true)
+		SetWrap(false)
 	app.connPanel.SetBackgroundColor(tcell.ColorDefault)
 	app.connPanel.SetTextColor(colTooltipFg)
 
@@ -315,7 +329,7 @@ func (app *App) buildLayout() {
 	app.infoBar.SetBackgroundColor(tcell.ColorDefault)
 	app.infoBar.SetTextColor(colInfoFg)
 
-	headerBar := tview.NewFlex().
+	app.headerBar = tview.NewFlex().
 		SetDirection(tview.FlexColumn).
 		AddItem(app.connPanel, 0, 1, false).
 		AddItem(app.hintBar, 0, 3, false).
@@ -343,13 +357,44 @@ func (app *App) buildLayout() {
 
 	app.layout = tview.NewFlex().
 		SetDirection(tview.FlexRow).
-		AddItem(headerBar, 5, 0, false).
+		AddItem(app.headerBar, 5, 0, false).
 		AddItem(app.pages, 0, 1, true).
 		AddItem(app.cmdBar, 1, 0, false).
 		AddItem(app.lastDMLBar, 1, 0, false).
 		AddItem(app.footer, 1, 0, false)
 
 	app.hideCmdBar()
+	app.tv.SetBeforeDrawFunc(func(screen tcell.Screen) bool {
+		width, _ := screen.Size()
+		app.fitHeader(width)
+		return false
+	})
+}
+
+// connPanelMin is enough for the logo with the longest badge.
+const connPanelMin = 20
+
+// fitHeader adapts the connection panel to the width of the window.
+func (app *App) fitHeader(width int) {
+	if width == app.width {
+		return
+	}
+	app.width = width
+	app.headerBar.ResizeItem(app.connPanel, app.connPanelWidth(), 0)
+	app.setConnPanel()
+}
+
+func (app *App) connPanelWidth() int { return max(app.width/6, connPanelMin) }
+
+// shorten cuts text in the middle, so that it has at most width characters. The
+// start and the end of a host name both matter.
+func shorten(text string, width int) string {
+	runes := []rune(text)
+	if len(runes) <= width {
+		return text
+	}
+	head := width / 2
+	return string(runes[:head]) + "…" + string(runes[len(runes)-(width-head-1):])
 }
 
 // ── Header / tooltip / footer helpers ────────────────────────────────────────
@@ -365,17 +410,20 @@ func (app *App) setHeader(pageTitle, subtitle string) {
 	app.infoBar.SetText(app.infoLine1)
 }
 
-// setConnPanel populates the connection info panel (4 rows, left column).
-// Row 1: blank  Row 2: pg logo top  Row 3: pg logo mid + view + audit badge
-// Row 4: pg logo bottom  Row 5: user@db · host (full, no truncation)
+// setConnPanel shows the logo with the audit and transaction badges, and below
+// it the user and database, and the host. Each has its own row, so that none of
+// them can push another one out of view.
 func (app *App) setConnPanel() {
-	who, host := tview.Escape(app.dbUser+"@"+app.dbName), tview.Escape(app.dbHost)
+	who, host := app.dbUser+"@"+app.dbName, app.dbHost
 	if app.client == nil {
-		who, host = "not connected", "—"
+		who, host = "not connected", ""
+	}
+	if app.width > 0 {
+		who, host = shorten(who, app.connPanelWidth()-1), shorten(host, app.connPanelWidth()-1)
 	}
 	app.connPanel.SetText(fmt.Sprintf(
-		"\n [#569cd6]┌─╮[#00a080]╭─╮[-]\n [#569cd6]├─╯[#00a080]│ ╰╮[-] [white::b]view[-]%s\n [#569cd6]╵  [#00a080]└──╯[-]\n [#969696]%s[#6a6a6a] · [-][#969696]%s[-]",
-		app.auditBadge()+app.transactionBadge(), who, host,
+		" [#569cd6]┌─╮[#00a080]╭─╮[-]%s\n [#569cd6]├─╯[#00a080]│ ╰╮[-] [white::b]view[-::-]\n [#569cd6]╵  [#00a080]└──╯[-]%s\n [#969696]%s[-]\n [#969696]%s[-]",
+		app.auditBadge(), app.transactionBadge(), tview.Escape(who), tview.Escape(host),
 	))
 }
 
@@ -455,8 +503,12 @@ func (app *App) globalKeys(event *tcell.EventKey) *tcell.EventKey {
 		app.showConnections()
 		return nil
 	}
-	if typed(event) == ':' {
+	switch typed(event) {
+	case ':':
 		app.showCommandPrompt()
+		return nil
+	case '?':
+		app.showHelp()
 		return nil
 	}
 	return event
@@ -488,15 +540,7 @@ func (app *App) toggleAuditMode() {
 		return
 	}
 	if app.auditMode {
-		app.auditMode = false
-		if app.restoreLogger != nil {
-			app.restoreLogger.Close()
-			app.restoreLogger = nil
-		}
-		if app.auditLogger != nil {
-			app.auditLogger.Close("")
-			app.auditLogger = nil
-		}
+		app.finishAudit()
 		app.setConnPanel()
 		app.setFooter("[#6a6a6a]Audit logging disabled[-]")
 		return
@@ -515,7 +559,7 @@ func (app *App) toggleAuditMode() {
 			if dir != "" {
 				app.auditDir = dir
 			}
-			app.startAudit()
+			_ = app.startAudit() // the footer shows the error
 		},
 	)
 	app.cmdBar.SetText(app.resolvedAuditDir())
@@ -536,23 +580,27 @@ func (app *App) resolvedAuditDir() string {
 
 // startAudit creates the audit and restore loggers using app.auditDir (or the
 // default if empty) and enables audit mode.
-func (app *App) startAudit() {
+func (app *App) startAudit() error {
 	al, err := audit.NewLogger(app.dbName, app.dbUser, app.dbHost, app.version, app.auditDir)
 	if err != nil {
-		app.setFooter("[#f44747]Audit log error: " + tview.Escape(err.Error()) + "[-]")
-		return
+		app.setFooter("[#f44747]Audit is OFF, audit log error: " + tview.Escape(err.Error()) + "[-]")
+		return err
 	}
-	rl, err := audit.NewRestoreLogger(app.dbName, app.dbUser, app.dbHost, al.SessionID(), app.auditDir)
+	server := app.client.Server()
+	rl, err := audit.NewRestoreLogger(audit.Target{
+		Host: server.Host, Port: server.Port, User: server.User, DBName: server.DBName, SSLMode: server.SSLMode,
+	}, al.SessionID(), app.auditDir)
 	if err != nil {
 		al.Close("")
-		app.setFooter("[#f44747]Restore log error: " + tview.Escape(err.Error()) + "[-]")
-		return
+		app.setFooter("[#f44747]Audit is OFF, restore log error: " + tview.Escape(err.Error()) + "[-]")
+		return err
 	}
 	app.auditLogger = al
 	app.restoreLogger = rl
 	app.auditMode = true
 	app.setConnPanel()
 	app.setFooter("[#ffc300]● Audit ON  — " + tview.Escape(al.Path()) + "[-]")
+	return nil
 }
 
 // finishAudit closes the current audit session, if any, and keeps its summary

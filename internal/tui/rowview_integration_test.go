@@ -78,7 +78,7 @@ func TestRowEditor(t *testing.T) {
 		openRow(app, ui, "orders", 1)
 		app.tv.QueueUpdate(func() { _, _ = app.client.Exec("DELETE FROM orders") })
 		edit("x")
-		ui.waitFor("Not saved: rolled back, it would change 0 rows instead of 1")
+		ui.waitFor("Not saved: the row does not exist any more")
 		app.tv.QueueUpdate(func() {
 			_, _ = app.client.Exec("INSERT INTO orders VALUES (1, 'an order')")
 			if got := dump(t, app, "orders"); got != orders {

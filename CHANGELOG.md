@@ -4,6 +4,41 @@ All notable changes to pgview are documented here. For a short summary of each r
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- `?` shows a help screen with the keys of the current view and all others ([#84](https://github.com/sibasismukherjee/pgview/issues/84))
+- `[` and `]` switch between the results when several statements ran at once. The last result that has rows is shown first ([#86](https://github.com/sibasismukherjee/pgview/issues/86))
+- `x` removes the filter that was added last ([#100](https://github.com/sibasismukherjee/pgview/issues/100))
+- Materialized views in the table list, search, and schema browser ([#88](https://github.com/sibasismukherjee/pgview/issues/88))
+- `sql_row_limit` in `config.yml`: the SQL editor loads at most 10,000 rows per result by default, and says when there are more ([#101](https://github.com/sibasismukherjee/pgview/issues/101))
+
+### Changed
+
+- The SQL editor keeps text that has not run until it is opened again, and `Ctrl+Z` undoes loading a template, history entry, or bookmark. The row viewer asks before it discards changes ([#85](https://github.com/sibasismukherjee/pgview/issues/85))
+- The undo command that pgview prints contains the server, port, and user, stops at the first error, and undoes everything or nothing ([#89](https://github.com/sibasismukherjee/pgview/issues/89))
+- The row viewer does not overwrite a field that someone else has changed since the row was loaded ([#90](https://github.com/sibasismukherjee/pgview/issues/90))
+- JSON exports contain numbers, booleans, and JSON values as such, and keep the order of the columns. Before, every value was text ([#92](https://github.com/sibasismukherjee/pgview/issues/92))
+- Line breaks in values are shown as `↵`. The row viewer shows such a value in full and edits it in a text area ([#91](https://github.com/sibasismukherjee/pgview/issues/91))
+- The Columns tab shows full types, such as `text[]` and `character varying(20)` ([#95](https://github.com/sibasismukherjee/pgview/issues/95))
+- Going back to the table list selects the table that was open ([#93](https://github.com/sibasismukherjee/pgview/issues/93))
+- `n` stops at the last page ([#94](https://github.com/sibasismukherjee/pgview/issues/94))
+- `-dml-confirm -1` also asks when saving in the row viewer ([#99](https://github.com/sibasismukherjee/pgview/issues/99))
+- With `-audit` or `PGVIEW_AUDIT=1`, pgview does not start when the audit files cannot be created ([#98](https://github.com/sibasismukherjee/pgview/issues/98))
+- The header shows user, host, and badges in rows of their own, so that the host is visible in small windows ([#102](https://github.com/sibasismukherjee/pgview/issues/102))
+
+### Fixed
+
+- After a failed connection at startup, the first `Esc` clears the message instead of quitting ([#87](https://github.com/sibasismukherjee/pgview/issues/87))
+- A failed connection shows the real reason, and not that the server refused TLS ([#96](https://github.com/sibasismukherjee/pgview/issues/96))
+- Every audit session is listed on exit, also after switching audit mode off and on ([#97](https://github.com/sibasismukherjee/pgview/issues/97))
+- Saving bookmarks or connections no longer replaces a write-protected file ([#103](https://github.com/sibasismukherjee/pgview/issues/103))
+- `-help` shows the default of `-dml-confirm` and mentions `add-connection` ([#104](https://github.com/sibasismukherjee/pgview/issues/104))
+- `Esc` in the SQL editor returns to the view where it was opened
+
+---
+
 ## [v0.8.0] — 2027-01-02
 
 ### Added

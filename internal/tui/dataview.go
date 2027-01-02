@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,6 +78,15 @@ func (app *App) ensureDataPage() {
 			if app.gridIsTable() {
 				app.changeGrid(func(g *gridState) { *g = gridState{} })
 			}
+			return nil
+		case typed(event) == 'x':
+			app.removeLastFilter()
+			return nil
+		case typed(event) == '[':
+			app.switchResult(-1)
+			return nil
+		case typed(event) == ']':
+			app.switchResult(1)
 			return nil
 		case typed(event) == 'n':
 			app.movePage(dataPageSize)
@@ -161,6 +171,7 @@ func (app *App) loadData(done func(err error)) {
 
 	var all, sql string
 	var result *db.QueryResult
+	hasNext := false
 	app.runInBackground("Loading "+app.curTable, func(stop context.Context) {
 		err = app.client.Exclusive(stop, func(s *db.Session) error {
 			if info == nil {
@@ -180,13 +191,18 @@ func (app *App) loadData(done func(err error)) {
 				all += " ORDER BY " + order
 			}
 			sql = fmt.Sprintf("%s LIMIT %d OFFSET %d", all, dataPageSize, grid.offset)
+			// One row more shows whether there is another page.
+			query := fmt.Sprintf("%s LIMIT %d OFFSET %d", all, dataPageSize+1, grid.offset)
 
 			start := time.Now()
 			var err error
-			result, err = s.Query(sql)
-			rec := audit.Record{Type: stmtType, Schema: schema, Table: table, SQL: sql, Duration: time.Since(start), Rows: -1, Err: err}
+			result, err = s.Query(query)
+			rec := audit.Record{Type: stmtType, Schema: schema, Table: table, SQL: query, Duration: time.Since(start), Rows: -1, Err: err}
 			if err == nil {
 				rec.Rows = len(result.Rows)
+				if hasNext = len(result.Rows) > dataPageSize; hasNext {
+					result.Rows = result.Rows[:dataPageSize]
+				}
 			}
 			app.logAudit(rec)
 			return err
@@ -197,6 +213,7 @@ func (app *App) loadData(done func(err error)) {
 		} else {
 			app.tableInfo = info
 			app.lastSQL, app.exportSQL = sql, all
+			app.dataHasNext = hasNext
 			app.showRows(result)
 		}
 		done(err)
@@ -210,7 +227,7 @@ func (app *App) loadFailed(err error) {
 		return
 	}
 	app.dataIsTable = true
-	app.sqlResult = nil
+	app.sqlResult, app.sqlResults = nil, nil
 	app.exportSQL = ""
 	app.dataWidget.Clear()
 	app.hideBars()
@@ -229,7 +246,7 @@ func (app *App) hideBars() {
 // showRows fills the grid with a page of app.curTable.
 func (app *App) showRows(result *db.QueryResult) {
 	app.dataIsTable = true
-	app.sqlResult = nil
+	app.sqlResult, app.sqlResults = nil, nil
 	app.hideBars()
 	app.chipsView.SetText(" " + filterChips(app.grid.filters))
 	app.dataPageFlex.ResizeItem(app.chipsView, min(len(app.grid.filters), 1), 0)
@@ -313,7 +330,7 @@ func (app *App) showGridFooter() {
 		text = "[#6a6a6a]" + tview.Escape(strings.Join(parts, "  ·  ")) + "[-]"
 	}
 	// PostgreSQL may return the rows in another order for the next page.
-	if info := app.tableInfo; info != nil && !app.grid.stableOrder(*info) && (app.grid.offset > 0 || app.dataRowCount == dataPageSize) {
+	if info := app.tableInfo; info != nil && !app.grid.stableOrder(*info) && (app.grid.offset > 0 || app.dataHasNext) {
 		if text != "" {
 			text += "  "
 		}
@@ -427,6 +444,14 @@ func (app *App) movePage(by int) {
 		app.setFooter("[#dcdcaa]SQL results have no pages: all rows are shown[-]")
 		return
 	}
+	switch {
+	case by > 0 && !app.dataHasNext:
+		app.setFooter("[#dcdcaa]This is the last page[-]")
+		return
+	case by < 0 && app.grid.offset == 0:
+		app.setFooter("[#dcdcaa]This is the first page[-]")
+		return
+	}
 	before := app.grid.offset
 	app.grid.offset = max(before+by, 0)
 	app.loadData(func(err error) {
@@ -434,6 +459,19 @@ func (app *App) movePage(by int) {
 			app.grid.offset = before
 		}
 	})
+}
+
+// removeLastFilter removes the filter that was added last with F.
+func (app *App) removeLastFilter() {
+	if !app.gridIsTable() {
+		return
+	}
+	n := len(app.grid.filters)
+	if n == 0 {
+		app.setFooter("[#dcdcaa]There is no filter that was added with F — c clears the / filter and the sort order[-]")
+		return
+	}
+	app.changeGrid(func(g *gridState) { g.filters = slices.Clone(g.filters[:n-1]) })
 }
 
 // sortByColumn cycles the sort order of the current column. With add, it keeps

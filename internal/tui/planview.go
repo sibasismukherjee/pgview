@@ -115,6 +115,9 @@ func (app *App) showPlan(query string, closed func()) {
 			restoreChrome()
 			closed()
 			return nil
+		case typed(event) == '?':
+			app.showHelp()
+			return nil
 		case typed(event) == 'a':
 			show(true)
 			return nil
