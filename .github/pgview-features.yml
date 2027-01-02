@@ -19,6 +19,10 @@ features:
   - name: "Query Timeout"
     description: "Every query is stopped after 60 seconds by default, so an accidental full scan can't run away. Works behind pgBouncer in transaction mode; configurable per connection. Esc cancels a running query."
 
+  - name: "Built-in Help"
+    description: "One key lists the shortcuts of the current view and all others, also in small terminal windows."
+    key: "?"
+
   - name: "NULL vs Empty String"
     description: "SQL NULL renders as ∅ and empty string as '' in all views — visually distinct and never ambiguous."
 
@@ -27,7 +31,7 @@ features:
     key: "/"
 
   - name: "Filter Builder"
-    description: "Build a filter for the current column: pick an operator and type a value. Active filters are listed above the rows and combine with the filter DSL."
+    description: "Build a filter for the current column: pick an operator and type a value. Active filters are listed above the rows, combine with the filter DSL, and can be removed one by one."
     key: "F"
 
   - name: "Multi-Column Sort"
@@ -35,7 +39,7 @@ features:
     key: "s / S"
 
   - name: "SQL Editor"
-    description: "Full-screen editor with schema-aware Tab completion — type-matched operators, table names in FROM/JOIN, column names in SELECT/WHERE."
+    description: "Full-screen editor with schema-aware Tab completion — type-matched operators, table names in FROM/JOIN, column names in SELECT/WHERE. Keeps text you have not run, and switches between the results of several statements."
     key: "Ctrl+E"
 
   - name: "Query Plans"
@@ -51,7 +55,7 @@ features:
     key: "Ctrl+T"
 
   - name: "Row Viewer & Editor"
-    description: "Full-screen two-column view of any selected row. Edit fields in-place and commit with a single keystroke."
+    description: "Full-screen two-column view of any selected row. Edit fields in-place and commit with a single keystroke. Never overwrites a change that someone else made in the meantime without asking."
     key: "f"
 
   - name: "Audit Logging"
@@ -67,7 +71,7 @@ features:
     key: "d"
 
   - name: "Export to CSV / JSON"
-    description: "Export the full table or the SQL result to a file, without a page limit. Interactive format and path prompt; NULL → empty string in CSV, null in JSON."
+    description: "Export the full table or the SQL result to a file, without a page limit. Interactive format and path prompt; NULL → empty string in CSV, null in JSON. JSON keeps numbers, booleans, and column order."
     key: "E"
 
   - name: "Query History"

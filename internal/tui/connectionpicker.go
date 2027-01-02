@@ -30,6 +30,7 @@ type connectionPicker struct {
 	table  *tview.Table
 	status *tview.TextView
 	cancel context.CancelFunc // non-nil while a connection attempt is running
+	failed bool               // the status shows why an attempt failed
 	leave  func()             // restores the header and footer of the page below
 }
 
@@ -103,6 +104,7 @@ func (p *connectionPicker) fail(err error) {
 }
 
 func (p *connectionPicker) info(msg string) {
+	p.failed = false
 	p.status.SetText(" [#6a6a6a]" + tview.Escape(msg) + "[-]")
 }
 
@@ -110,7 +112,7 @@ func (p *connectionPicker) info(msg string) {
 // the first when there is none.
 func (p *connectionPicker) reload(name string) {
 	p.table.Clear()
-	p.status.SetText("")
+	p.info("")
 	var err error
 	if p.conns, err = config.LoadConnections(p.path); err != nil {
 		p.fail(err)
@@ -162,6 +164,9 @@ func (p *connectionPicker) keys(event *tcell.EventKey) *tcell.EventKey {
 	}
 	c, ok := p.selected()
 	switch {
+	case event.Key() == tcell.KeyEscape && p.failed && p.app.client == nil:
+		p.info("") // a reaction to the message, and not meant to quit
+		return nil
 	case event.Key() == tcell.KeyEscape:
 		p.close()
 		return nil
@@ -169,6 +174,9 @@ func (p *connectionPicker) keys(event *tcell.EventKey) *tcell.EventKey {
 		if ok {
 			p.askPassword(c)
 		}
+		return nil
+	case typed(event) == '?':
+		p.app.showHelp()
 		return nil
 	case typed(event) == 'a':
 		p.showForm("Add connection", config.Connection{
@@ -207,7 +215,7 @@ func (p *connectionPicker) close() {
 // ── Connecting ───────────────────────────────────────────────────────────────
 
 func (p *connectionPicker) askPassword(c config.Connection) {
-	p.status.SetText("")
+	p.info("")
 	label := "[::b]password for " + tview.Escape(c.User+"@"+c.Host) + "[::-]"
 	p.app.showCmdBar(label, "leave empty if none is needed", func(key tcell.Key) {
 		password := p.app.cmdBar.GetText()
@@ -244,10 +252,12 @@ func (p *connectionPicker) connect(c config.Connection, password string) {
 					go client.Close()
 				}
 				p.info("Connection attempt cancelled")
-			case err != nil && errors.Is(ctxErr, context.DeadlineExceeded):
-				p.fail(fmt.Errorf("no response from %s within %s", c.Host, connectTimeout))
 			case err != nil:
+				if errors.Is(ctxErr, context.DeadlineExceeded) {
+					err = fmt.Errorf("no response from %s within %s", c.Host, connectTimeout)
+				}
 				p.fail(err)
+				p.failed = true
 			default:
 				p.app.pages.RemovePage(pageConnections)
 				p.app.useClient(client, dbName, dbUser)

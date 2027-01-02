@@ -134,7 +134,7 @@ func (app *App) loadSchemaColsTab(schema, table string) {
 		for len(r) < 5 {
 			r = append(r, "")
 		}
-		// r: column_name, data_type, length, is_nullable, column_default
+		// r: column_name, data_type, full_type, is_nullable, column_default
 		nullable := r[3]
 		if nullable == "NO" {
 			nullable = "[#f44747]NOT NULL[-]"
@@ -142,7 +142,7 @@ func (app *App) loadSchemaColsTab(schema, table string) {
 			nullable = "[#6a6a6a]NULL[-]"
 		}
 		t.SetCell(row+1, 0, dataCell(" "+tview.Escape(r[0])))
-		t.SetCell(row+1, 1, tview.NewTableCell(" "+tview.Escape(r[1])).SetTextColor(colTitle).SetExpansion(1))
+		t.SetCell(row+1, 1, tview.NewTableCell(" "+tview.Escape(r[2])).SetTextColor(colTitle).SetExpansion(1))
 		t.SetCell(row+1, 2, tview.NewTableCell(" "+nullable).SetExpansion(1))
 		t.SetCell(row+1, 3, tview.NewTableCell(" "+tview.Escape(r[4])).SetTextColor(colMuted).SetExpansion(2))
 	}

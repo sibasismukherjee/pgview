@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
@@ -110,7 +112,7 @@ func TestWriteJSON_ArrayOfObjects(t *testing.T) {
 	var buf bytes.Buffer
 	cols := []string{"id", "name"}
 	rows := [][]string{{"1", "Alice"}}
-	if err := WriteJSON(&buf, cols, rows); err != nil {
+	if err := WriteJSON(&buf, cols, make([]uint32, len(cols)), rows); err != nil {
 		t.Fatalf("WriteJSON error: %v", err)
 	}
 	var result []map[string]interface{}
@@ -132,7 +134,7 @@ func TestWriteJSON_NullBecomesJSONNull(t *testing.T) {
 	var buf bytes.Buffer
 	cols := []string{"col"}
 	rows := [][]string{{db.Null}}
-	if err := WriteJSON(&buf, cols, rows); err != nil {
+	if err := WriteJSON(&buf, cols, make([]uint32, len(cols)), rows); err != nil {
 		t.Fatalf("WriteJSON error: %v", err)
 	}
 	var result []map[string]interface{}
@@ -151,7 +153,7 @@ func TestWriteJSON_NullBecomesJSONNull(t *testing.T) {
 func TestWriteJSON_EmptyRows(t *testing.T) {
 	var buf bytes.Buffer
 	cols := []string{"a"}
-	if err := WriteJSON(&buf, cols, nil); err != nil {
+	if err := WriteJSON(&buf, cols, make([]uint32, len(cols)), nil); err != nil {
 		t.Fatalf("WriteJSON error: %v", err)
 	}
 	var result []map[string]interface{}
@@ -167,7 +169,7 @@ func TestWriteJSON_MultipleRows(t *testing.T) {
 	var buf bytes.Buffer
 	cols := []string{"id"}
 	rows := [][]string{{"1"}, {"2"}, {"3"}}
-	if err := WriteJSON(&buf, cols, rows); err != nil {
+	if err := WriteJSON(&buf, cols, make([]uint32, len(cols)), rows); err != nil {
 		t.Fatalf("WriteJSON error: %v", err)
 	}
 	var result []map[string]interface{}
@@ -183,7 +185,7 @@ func TestWriteJSON_MultipleRows(t *testing.T) {
 func TestTextNULLIsKept(t *testing.T) {
 	var csv, js bytes.Buffer
 	rows := [][]string{{"NULL", db.Null}}
-	if err := errors.Join(WriteCSV(&csv, []string{"a", "b"}, rows), WriteJSON(&js, []string{"a", "b"}, rows)); err != nil {
+	if err := errors.Join(WriteCSV(&csv, []string{"a", "b"}, rows), WriteJSON(&js, []string{"a", "b"}, []uint32{0, 0}, rows)); err != nil {
 		t.Fatal(err)
 	}
 	if got := csv.String(); got != "a,b\nNULL,\n" {
@@ -192,5 +194,49 @@ func TestTextNULLIsKept(t *testing.T) {
 	var got []map[string]any
 	if err := json.Unmarshal(js.Bytes(), &got); err != nil || got[0]["a"] != "NULL" || got[0]["b"] != nil {
 		t.Errorf("JSON = %s, %v", js.String(), err)
+	}
+}
+
+func TestWriteJSON_TypesAndOrder(t *testing.T) {
+	cols := []string{"z", "ok", "n", "nan", "doc", "a", "a", "a_2"}
+	oids := []uint32{pgtype.Int8OID, pgtype.BoolOID, pgtype.NumericOID, pgtype.Float8OID, pgtype.JSONBOID, pgtype.TextOID, pgtype.TextOID, pgtype.TextOID}
+	rows := [][]string{
+		{"9223372036854775807", "true", "12345678901234567890.1200", "NaN", `{"b": [1, "<x>"]}`, "100", "é\n\"", db.Null},
+		{"-1", "false", "1e+20", "1.5", "null", "", "true", "x"},
+	}
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, cols, oids, rows); err != nil {
+		t.Fatal(err)
+	}
+	want := `[
+  {
+    "z": 9223372036854775807,
+    "ok": true,
+    "n": 12345678901234567890.1200,
+    "nan": "NaN",
+    "doc": {
+      "b": [
+        1,
+        "<x>"
+      ]
+    },
+    "a": "100",
+    "a_3": "é\n\"",
+    "a_2": null
+  },
+  {
+    "z": -1,
+    "ok": false,
+    "n": 1e+20,
+    "nan": 1.5,
+    "doc": null,
+    "a": "",
+    "a_3": "true",
+    "a_2": "x"
+  }
+]
+`
+	if got := buf.String(); got != want {
+		t.Errorf("got %s", got)
 	}
 }

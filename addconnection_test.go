@@ -92,3 +92,16 @@ func TestFlagSet(t *testing.T) {
 		}
 	}
 }
+
+func TestUsage(t *testing.T) {
+	var out bytes.Buffer
+	flags := flag.NewFlagSet("pgview", flag.ContinueOnError)
+	flags.SetOutput(&out)
+	flags.Int("dml-confirm", 50, "rows")
+	usage(flags)
+	for _, want := range []string{"pgview add-connection", "(default 50)"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in:\n%s", want, out.String())
+		}
+	}
+}

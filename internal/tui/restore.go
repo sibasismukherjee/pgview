@@ -155,9 +155,11 @@ func rowMap(cols, vals []string) map[string]string {
 // how to undo it. check can reject the number of changed rows, which rolls the
 // write back; it is nil when every number is fine. It only runs for a single
 // statement whose rows can be counted. warning says what the restore file does
-// not cover, or is empty.
-func (app *App) execAudited(s *db.Session, query string, check func(rows int) error) (result *db.QueryResult, warning string, err error) {
+// not cover, or is empty. There is one result per statement, with at most as
+// many rows as the configuration allows.
+func (app *App) execAudited(s *db.Session, query string, check func(rows int) error) (results []*db.QueryResult, warning string, err error) {
 	stmts := splitSQL(query)
+	var result *db.QueryResult // the one that stands for all
 	audited := app.auditMode && app.auditLogger != nil && app.restoreLogger != nil
 	single := len(stmts) == 1 && stmts[0].countable
 	if !single {
@@ -193,9 +195,14 @@ func (app *App) execAudited(s *db.Session, query string, check func(rows int) er
 			}
 		}
 		start = time.Now()
-		if result, err = s.Query(sql); err != nil {
+		limit := app.cfg.RowLimit
+		if sql != query {
+			limit = 0 // the restore file needs the keys of all rows
+		}
+		if results, err = s.QueryAll(sql, limit, len(stmts) == 1 && stmts[0].reads()); err != nil {
 			return err
 		}
+		result = resultOf(results, kind)
 		if sql != query {
 			keys = plan.takeKeys(result)
 		}
@@ -206,13 +213,13 @@ func (app *App) execAudited(s *db.Session, query string, check func(rows int) er
 	}
 	if check != nil || (plan != nil && planErr == nil) {
 		if err = inTransaction(s, run); err != nil {
-			result = nil
+			results, result = nil, nil
 		}
 	} else {
 		err = run()
 	}
 	if !audited {
-		return result, "", err
+		return results, "", err
 	}
 
 	rec := audit.Record{Type: auditType(kind), SQL: query, Duration: time.Since(start), Rows: -1, Err: err}
@@ -235,7 +242,17 @@ func (app *App) execAudited(s *db.Session, query string, check func(rows int) er
 		undo, warning = app.undoEntry(query, kind, plan, planErr, keys)
 	}
 	app.recordUndo(s, stmts, result, err, hadTransaction, undo)
-	return result, warning, err
+	return results, warning, err
+}
+
+// resultOf returns the result of the first statement of a kind, or the first one.
+func resultOf(results []*db.QueryResult, kind string) *db.QueryResult {
+	for _, r := range results {
+		if kind != "" && strings.HasPrefix(r.Tag, kind) {
+			return r
+		}
+	}
+	return results[0]
 }
 
 // tryPlan is planRestore without an effect on the transaction of the user when

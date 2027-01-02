@@ -15,9 +15,8 @@ import (
 	"github.com/sibasismukherjee/pgview/internal/db"
 )
 
-// auditedApp returns an App with audit mode on, connected to a database with
-// the schema pgview_restoretest.
-func auditedApp(t *testing.T) *App {
+// testClient opens a connection to the test database. The caller closes it.
+func testClient(t *testing.T) *db.Client {
 	t.Helper()
 	client, err := db.Connect(
 		cmp.Or(os.Getenv("PGHOST"), "localhost")+":"+cmp.Or(os.Getenv("PGPORT"), "5432"),
@@ -26,6 +25,14 @@ func auditedApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return client
+}
+
+// auditedApp returns an App with audit mode on, connected to a database with
+// the schema pgview_restoretest.
+func auditedApp(t *testing.T) *App {
+	t.Helper()
+	client := testClient(t)
 	t.Cleanup(func() {
 		_, _ = client.Exec("DROP SCHEMA IF EXISTS pgview_restoretest CASCADE")
 		client.Close()
@@ -69,7 +76,10 @@ func auditedApp(t *testing.T) *App {
 // audited runs SQL as the editor does, without a confirmation.
 func (app *App) audited(sql string) (result *db.QueryResult, warning string, err error) {
 	err = app.client.Exclusive(context.Background(), func(s *db.Session) (err error) {
-		result, warning, err = app.execAudited(s, sql, nil)
+		var results []*db.QueryResult
+		if results, warning, err = app.execAudited(s, sql, nil); err == nil {
+			result = results[0]
+		}
 		return err
 	})
 	return result, warning, err

@@ -162,6 +162,8 @@ func (app *App) doExport(format, path string, replace bool) {
 			app.setFooter("[#dcdcaa]Export cancelled[-]")
 		case err != nil:
 			app.footerError(fmt.Errorf("export failed: %w", err))
+		case result.Truncated:
+			app.setFooter(fmt.Sprintf("[#dcdcaa]Exported only the first %d rows, the result has more (sql_row_limit): %s[-]", len(result.Rows), tview.Escape(path)))
 		default:
 			app.setFooter(fmt.Sprintf("[#4ec9b0]Exported %d rows to %s[-]", len(result.Rows), tview.Escape(path)))
 		}
@@ -179,9 +181,10 @@ func writeExport(format, path string, replace bool, result *db.QueryResult) erro
 	if err != nil {
 		return err
 	}
-	write := export.WriteCSV
 	if format == "json" {
-		write = export.WriteJSON
+		err = export.WriteJSON(f, result.Columns, result.ColumnOIDs, result.Rows)
+	} else {
+		err = export.WriteCSV(f, result.Columns, result.Rows)
 	}
-	return errors.Join(write(f, result.Columns, result.Rows), f.Close())
+	return errors.Join(err, f.Close())
 }

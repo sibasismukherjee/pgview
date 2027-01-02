@@ -145,7 +145,7 @@ func TestConnectionSwitch(t *testing.T) {
 	ui.key(tcell.KeyCtrlS)
 	ui.waitGone("Edit connection")
 	login()
-	ui.waitFor("failed to connect")
+	ui.waitFor("password authentication failed")
 	ui.key(tcell.KeyEscape)
 	ui.waitFor("gadgets")
 	ui.typeText("r")

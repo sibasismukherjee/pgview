@@ -11,6 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
+| [Unreleased](#unreleased) | — | Minor | Help screen, several results, safer edits and undo, 21 usability improvements |
 | [v0.8.0](#v080) | 2027-01-02 | Minor | Query plans, bookmarks, filter builder, sorting, 33 bug fixes |
 | [v0.7.1](#v071) | 2026-12-30 | Patch | Security updates of dependencies |
 | [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
@@ -22,6 +23,29 @@ releases may change key bindings and defaults. Such changes are listed under
 | [v0.3.0](#v030) | 2026-03-27 | Minor | Filter DSL, schema-aware completion, query history |
 | [v0.2.1](#v021) | 2026-03-26 | Patch | Tab completion and startup prompt fixes |
 | [v0.2.0](#v020) | 2026-03-26 | Minor | First release: full-screen TUI |
+
+---
+
+## Unreleased
+
+**Not released yet** · 21 improvements that make pgview easier to use and harder to lose work with.
+
+**Highlights**
+- **Help:** `?` lists the keys of every view ([#84](https://github.com/sibasismukherjee/pgview/issues/84))
+- **Nothing gets lost:** the SQL editor keeps text that has not run, and the row viewer asks before it discards changes or overwrites those of someone else ([#85](https://github.com/sibasismukherjee/pgview/issues/85), [#90](https://github.com/sibasismukherjee/pgview/issues/90))
+- **Several statements:** `[` and `]` switch between their results ([#86](https://github.com/sibasismukherjee/pgview/issues/86))
+- **Safer undo:** the printed undo command names the server and undoes everything or nothing ([#89](https://github.com/sibasismukherjee/pgview/issues/89))
+- **Materialized views** in the table list and the schema browser ([#88](https://github.com/sibasismukherjee/pgview/issues/88))
+
+See the [changelog](CHANGELOG.md#unreleased) for all changes.
+
+**Upgrade notes**
+- JSON exports now contain numbers, booleans, and nested JSON instead of text. Check scripts that read them
+- The SQL editor loads at most 10,000 rows per result. Set `sql_row_limit` in `~/.pgview/config.yml` to change this; `0` loads all
+- With `-audit`, pgview does not start when it cannot create the audit files
+- `-dml-confirm -1` also asks when you save in the row viewer
+
+- **Changes:** [v0.8.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.8.0...main)
 
 ---
 

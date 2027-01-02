@@ -83,7 +83,7 @@ func TestLoggerClose(t *testing.T) {
 }
 
 func TestNewRestoreLogger(t *testing.T) {
-	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "abcd1234", "")
+	rl, err := NewRestoreLogger(testTarget, "abcd1234", "")
 	if err != nil {
 		t.Fatalf("NewRestoreLogger: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestNewRestoreLogger(t *testing.T) {
 }
 
 func TestRestoreLoggerStatements(t *testing.T) {
-	rl, err := NewRestoreLogger("testdb", "user", "localhost:5432", "test0001", t.TempDir())
+	rl, err := NewRestoreLogger(testTarget, "test0001", t.TempDir())
 	if err != nil {
 		t.Fatalf("NewRestoreLogger: %v", err)
 	}
@@ -163,15 +163,41 @@ func TestOneLineLiteral(t *testing.T) {
 	}
 }
 
+var testTarget = Target{Host: "localhost", Port: 5432, User: "user", DBName: "testdb"}
+
 func TestUndoCommand(t *testing.T) {
-	tests := []struct{ goos, path, db, want string }{
-		{"linux", "/home/me/restore_a.sql", "mydb", "tac /home/me/restore_a.sql | grep -v '^--' | psql -d mydb"},
-		{"darwin", "/Users/me/my logs/it's.sql", "my db", `tail -r '/Users/me/my logs/it'\''s.sql' | grep -v '^--' | psql -d 'my db'`},
+	const options = " -v ON_ERROR_STOP=1 --single-transaction -f -"
+	tests := []struct {
+		goos, path string
+		target     Target
+		want       string
+	}{
+		{"linux", "/home/me/restore_a.sql", testTarget,
+			"tac /home/me/restore_a.sql | grep -v '^--' | psql -X -h localhost -p 5432 -U user -d testdb" + options},
+		{"darwin", "/Users/me/my logs/it's.sql", Target{Host: "::1", Port: 6432, User: "a b", DBName: "my db", SSLMode: "verify-full"},
+			`tail -r '/Users/me/my logs/it'\''s.sql' | grep -v '^--' | PGSSLMODE=verify-full psql -X -h ::1 -p 6432 -U 'a b' -d 'my db'` + options},
 	}
 	for _, tc := range tests {
-		if got := undoCommand(tc.goos, tc.path, tc.db); got != tc.want {
+		if got := undoCommand(tc.goos, tc.path, tc.target); got != tc.want {
 			t.Errorf("got  %s\nwant %s", got, tc.want)
 		}
+	}
+}
+
+func TestCheckDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new", "logs")
+	if err := CheckDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("files left: %v, %v", left, err)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckDir(filepath.Join(file, "sub")); err == nil {
+		t.Error("no error for a directory below a file")
 	}
 }
 

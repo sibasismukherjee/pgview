@@ -60,12 +60,12 @@ const (
 const (
 	// Tables view
 	hotkeysTableList = "\n" +
-		"  [#569cd6]<↵>[-] view  [#569cd6]<d>[-] schema  [#6a6a6a]│[-]  [#569cd6]</>[-] search  [#569cd6]<r>[-] refresh\n" +
+		"  [#569cd6]<?>[-] help  [#569cd6]<↵>[-] view  [#569cd6]<d>[-] schema  [#569cd6]</>[-] search  [#569cd6]<r>[-] refresh\n" +
 		"  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit  [#569cd6]<Ctrl+N>[-] connections  [#569cd6]<q>[-] quit"
 
 	// Connection picker
 	hotkeysConnections = "\n" +
-		"  [#569cd6]<↵>[-] connect  [#6a6a6a]│[-]  [#569cd6]<a>[-] add  [#569cd6]<e>[-] edit  [#569cd6]<d>[-] delete" +
+		"  [#569cd6]<?>[-] help  [#569cd6]<↵>[-] connect  [#6a6a6a]│[-]  [#569cd6]<a>[-] add  [#569cd6]<e>[-] edit  [#569cd6]<d>[-] delete" +
 		"  [#6a6a6a]│[-]  [#569cd6]<Esc>[-] "
 
 	// Connection add/edit form
@@ -74,10 +74,10 @@ const (
 
 	// Data view
 	hotkeysData = "\n" +
-		"  [#569cd6]<Esc>[-] back  [#569cd6]<n>[-]/[#569cd6]<p>[-] page  [#569cd6]<g>[-]/[#569cd6]<G>[-] top/end  [#569cd6]<←→>[-] column\n" +
-		"  [#569cd6]</>[-] filter  [#569cd6]<F>[-] add filter  [#569cd6]<s>[-]/[#569cd6]<S>[-] sort  [#569cd6]<c>[-] clear\n" +
-		"  [#569cd6]<f>[-] row  [#569cd6]<y>[-] copy  [#569cd6]<E>[-] export  [#569cd6]<r>[-] refresh  [#569cd6]<d>[-] schema\n" +
-		"  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+A>[-] audit  [#569cd6]<Ctrl+N>[-] connections"
+		"  [#569cd6]<?>[-] help  [#569cd6]<Esc>[-] back  [#569cd6]<n>[-]/[#569cd6]<p>[-] page  [#569cd6]<←→>[-] column\n" +
+		"  [#569cd6]</>[-] filter  [#569cd6]<F>[-] add filter  [#569cd6]<x>[-] remove  [#569cd6]<c>[-] clear\n" +
+		"  [#569cd6]<s>[-]/[#569cd6]<S>[-] sort  [#569cd6]<f>[-] row  [#569cd6]<y>[-] copy  [#569cd6]<E>[-] export  [#569cd6]<d>[-] schema\n" +
+		"  [#569cd6]<e>[-] SQL  [#569cd6]<r>[-] refresh  [#569cd6]<Ctrl+A>[-] audit  [#569cd6]<Ctrl+N>[-] connections"
 
 	// Filter bar (F in the data view)
 	hotkeysFilterBar = "\n" +
@@ -90,12 +90,12 @@ const (
 
 	// Row viewer / editor
 	hotkeysRowView = "\n" +
-		"  [#569cd6]<e>/<↵>[-] edit field  [#569cd6]<Ctrl+S>[-] save  [#569cd6]<Esc>[-] close" +
+		"  [#569cd6]<?>[-] help  [#569cd6]<e>/<↵>[-] edit field  [#569cd6]<Ctrl+S>[-] save  [#569cd6]<Esc>[-] close" +
 		"  [#6a6a6a]│[-]  [#569cd6]<↑↓>[-] navigate  [#6a6a6a]│[-]  [#569cd6]<y>[-] copy field"
 
 	// Schema browser (4-tab panel)
 	hotkeysSchema = "\n" +
-		"  [#569cd6]<1>[-] Columns  [#569cd6]<2>[-] Indexes  [#569cd6]<3>[-] Constraints  [#569cd6]<4>[-] DDL" +
+		"  [#569cd6]<?>[-] help  [#569cd6]<1>[-] Columns  [#569cd6]<2>[-] Indexes  [#569cd6]<3>[-] Constraints  [#569cd6]<4>[-] DDL" +
 		"  [#6a6a6a]│[-]  [#569cd6]<Tab>[-] next tab\n" +
 		"  [#569cd6]<↵>[-] view data  [#569cd6]<e>[-] SQL  [#569cd6]<Ctrl+N>[-] connections  [#569cd6]<Esc>[-] back  [#569cd6]<q>[-] quit"
 
@@ -103,11 +103,19 @@ const (
 	hotkeysSQL = "\n" +
 		"  [#569cd6]<Ctrl+E>[-] run  [#569cd6]<Ctrl+X>[-] explain  [#569cd6]<Tab>[-] complete\n" +
 		"  [#569cd6]<Ctrl+R>[-] history  [#569cd6]<Ctrl+T>[-] templates  [#569cd6]<Ctrl+L>[-] clear\n" +
-		"  [#569cd6]<Ctrl+S>[-] save bookmark  [#569cd6]<Ctrl+P>[-] bookmarks  [#569cd6]<Esc>[-] cancel"
+		"  [#569cd6]<Ctrl+S>[-] save bookmark  [#569cd6]<Ctrl+P>[-] bookmarks  [#569cd6]<Esc>[-] close"
+
+	// Help
+	hotkeysHelp = "\n" +
+		"  [#569cd6]<Esc>[-] close  [#569cd6]<↑↓>[-] scroll"
+
+	// Value with several lines
+	hotkeysTextEdit = "\n" +
+		"  [#569cd6]<Ctrl+S>[-] keep the text  [#569cd6]<Esc>[-] cancel"
 
 	// Query plan
 	hotkeysPlan = "\n" +
-		"  [#569cd6]<a>[-] ANALYZE: run the query and measure  [#569cd6]<↑↓>[-] scroll\n" +
+		"  [#569cd6]<?>[-] help  [#569cd6]<a>[-] ANALYZE: run and measure  [#569cd6]<↑↓>[-] scroll\n" +
 		"  [#569cd6]<Esc>[-] back to the editor"
 
 	// Bookmark list

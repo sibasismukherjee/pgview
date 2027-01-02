@@ -157,7 +157,7 @@ func TestPicker_PasswordIsMaskedAndNotSaved(t *testing.T) {
 		t.Error("password is visible")
 	}
 	ui.key(tcell.KeyEnter)
-	ui.waitFor("failed to connect")
+	ui.waitFor("dial error")
 	if strings.Contains(ui.text(), "hunter2") {
 		t.Error("password leaked into the error message")
 	}

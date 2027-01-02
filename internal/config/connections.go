@@ -236,6 +236,18 @@ func writeJSON(path string, v any) (err error) {
 	if target, linkErr := filepath.EvalSymlinks(path); linkErr == nil {
 		path = target
 	}
+	mode := fs.FileMode(0o600)
+	if info, statErr := os.Stat(path); statErr == nil {
+		// Renaming would replace a file that must not be written.
+		if mode = info.Mode().Perm(); mode&0o200 == 0 {
+			return fmt.Errorf("%s is write-protected, nothing was saved", path)
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_ = f.Close()
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -249,6 +261,10 @@ func writeJSON(path string, v any) (err error) {
 			_ = os.Remove(tmp.Name())
 		}
 	}()
+	if err = tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
 	_, err = tmp.Write(append(data, '\n'))
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr

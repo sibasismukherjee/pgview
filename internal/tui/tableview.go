@@ -28,7 +28,7 @@ func (app *App) showTableList() {
 		app.tableListWidget.SetSelectionChangedFunc(func(int, int) { app.showTableStats() })
 	}
 
-	app.loadTableList()
+	app.loadTableList(app.curTable)
 	app.switchPage(pageTableList)
 	app.setHeader("Tables", "")
 	app.setTooltip(hotkeysTableList)
@@ -46,7 +46,8 @@ func (app *App) showTableList() {
 			app.showFuzzy()
 			return nil
 		case typed(event) == 'r':
-			app.loadTableList()
+			schema, table := app.selectedTable()
+			app.loadTableList(schema + "." + table)
 			return nil
 		case typed(event) == 'e':
 			app.openSQL("")
@@ -100,7 +101,8 @@ func statsText(t db.Table) string {
 	return fmt.Sprintf("~%s est  ·  PK: %s  ·  %d indexes", fmtCount(t.EstRows), tview.Escape(pk), t.Indexes)
 }
 
-func (app *App) loadTableList() {
+// loadTableList fills the table list and selects the table current.
+func (app *App) loadTableList(current string) {
 	t := app.tableListWidget
 	t.Clear()
 
@@ -121,7 +123,7 @@ func (app *App) loadTableList() {
 	}
 
 	filter := strings.ToLower(app.grid.filter)
-	row := 1
+	row, selected := 1, 1
 	for _, r := range result.Rows {
 		if len(r) < 2 {
 			continue
@@ -134,6 +136,9 @@ func (app *App) loadTableList() {
 		if filter != "" && !strings.Contains(strings.ToLower(schema+"."+table), filter) {
 			continue
 		}
+		if schema+"."+table == current {
+			selected = row
+		}
 		// The reference holds the name, see selectedTable.
 		t.SetCell(row, 0, dataCell(" "+tview.Escape(schema)).SetReference(schema))
 		t.SetCell(row, 1, dataCell(" "+tview.Escape(table)).SetReference(table))
@@ -145,6 +150,7 @@ func (app *App) loadTableList() {
 		t.SetCell(1, 0, errCell(" (no tables found)"))
 	}
 	t.ScrollToBeginning()
+	t.Select(selected, 0) // scrolls as far as needed
 }
 
 // tableEnter navigates to data view for the selected table.
@@ -197,6 +203,11 @@ func errCell(text string) *tview.TableCell {
 		SetSelectable(false)
 }
 
+// oneLine shows line breaks as a mark. The grid would leave them out.
+func oneLine(text string) string { return lineBreaks.Replace(text) }
+
+var lineBreaks = strings.NewReplacer("\r\n", "↵", "\n", "↵", "\r", "↵")
+
 // typedCell returns a table cell coloured and aligned based on the PostgreSQL
 // column OID, so numeric values right-align, booleans get semantic colours, etc.
 func typedCell(text string, oid uint32) *tview.TableCell {
@@ -236,8 +247,8 @@ func typedCell(text string, oid uint32) *tview.TableCell {
 		color = colBytes
 	}
 
-	return tview.NewTableCell(" " + tview.Escape(text)). // [true] is not a colour tag
-								SetTextColor(color).
-								SetAlign(align).
-								SetExpansion(1)
+	return tview.NewTableCell(" " + tview.Escape(oneLine(text))). // [true] is not a colour tag
+									SetTextColor(color).
+									SetAlign(align).
+									SetExpansion(1)
 }

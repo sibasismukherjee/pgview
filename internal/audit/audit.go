@@ -6,6 +6,7 @@ package audit
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -226,4 +227,21 @@ func fmtDuration(d time.Duration) string {
 		return fmt.Sprintf("%dm %ds", m, s)
 	}
 	return fmt.Sprintf("%ds", s)
+}
+
+// CheckDir reports whether log files can be created in dir, which is created if
+// necessary. If dir is empty, ~/.pgview/sessions/ is used.
+func CheckDir(dir string) (err error) {
+	if dir == "" {
+		if dir, err = sessionsDir(); err != nil {
+			return err
+		}
+	} else if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".pgview-check-*")
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Close(), os.Remove(f.Name()))
 }

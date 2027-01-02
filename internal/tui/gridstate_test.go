@@ -151,7 +151,7 @@ func TestSearchBookmarks(t *testing.T) {
 // The hints get half of the window, so 60 characters fit a 120-column window.
 func TestHotkeysFit(t *testing.T) {
 	for name, hints := range map[string]string{
-		"data": hotkeysData, "sql": hotkeysSQL, "filter": hotkeysFilterBar, "plan": hotkeysPlan, "bookmarks": hotkeysBookmarks,
+		"data": hotkeysData, "sql": hotkeysSQL, "filter": hotkeysFilterBar, "plan": hotkeysPlan, "bookmarks": hotkeysBookmarks, "tables": hotkeysTableList, "help": hotkeysHelp,
 	} {
 		lines := strings.Split(hints, "\n")
 		if len(lines) > 5 {
