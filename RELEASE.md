@@ -11,7 +11,7 @@ releases may change key bindings and defaults. Such changes are listed under
 
 | Version | Date | Type | Highlights |
 |---------|------|------|------------|
-| [Unreleased](#unreleased) | — | Minor | Help screen, several results, safer edits and undo, 21 usability improvements |
+| [v0.9.0](#v090) | 2027-01-02 | Minor | Help screen, several results, safer edits and undo, 21 usability improvements |
 | [v0.8.0](#v080) | 2027-01-02 | Minor | Query plans, bookmarks, filter builder, sorting, 33 bug fixes |
 | [v0.7.1](#v071) | 2026-12-30 | Patch | Security updates of dependencies |
 | [v0.7.0](#v070) | 2026-12-30 | Minor | Connection manager, query timeout, fixes for wrong-row edits and value formats |
@@ -26,9 +26,9 @@ releases may change key bindings and defaults. Such changes are listed under
 
 ---
 
-## Unreleased
+## v0.9.0
 
-**Not released yet** · 21 improvements that make pgview easier to use and harder to lose work with.
+**2027-01-02** · 21 improvements that make pgview easier to use and harder to lose work with.
 
 **Highlights**
 - **Help:** `?` lists the keys of every view ([#84](https://github.com/sibasismukherjee/pgview/issues/84))
@@ -37,7 +37,7 @@ releases may change key bindings and defaults. Such changes are listed under
 - **Safer undo:** the printed undo command names the server and undoes everything or nothing ([#89](https://github.com/sibasismukherjee/pgview/issues/89))
 - **Materialized views** in the table list and the schema browser ([#88](https://github.com/sibasismukherjee/pgview/issues/88))
 
-See the [changelog](CHANGELOG.md#unreleased) for all changes.
+See the [changelog](CHANGELOG.md) for all changes.
 
 **Upgrade notes**
 - JSON exports now contain numbers, booleans, and nested JSON instead of text. Check scripts that read them
@@ -45,7 +45,8 @@ See the [changelog](CHANGELOG.md#unreleased) for all changes.
 - With `-audit`, pgview does not start when it cannot create the audit files
 - `-dml-confirm -1` also asks when you save in the row viewer
 
-- **Changes:** [v0.8.0...main](https://github.com/sibasismukherjee/pgview/compare/v0.8.0...main)
+- **Binaries:** Linux and macOS, amd64 and arm64
+- **Links:** [Release](https://github.com/sibasismukherjee/pgview/releases/tag/v0.9.0) · [Changes](https://github.com/sibasismukherjee/pgview/compare/v0.8.0...v0.9.0)
 
 ---
 
